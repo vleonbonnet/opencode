@@ -2502,10 +2502,15 @@ describe("ShellTool stopped", () => {
               "call-stopped",
               "cancel",
             )
-            const info = yield* shell.get(shellID)
+            // The call settles after INTERRUPT_WAIT, not the exit; Windows's taskkill can take longer than that.
+            const info = yield* shell.get(shellID).pipe(
+              Effect.repeat({ schedule: Schedule.spaced("20 millis"), until: (info) => info.status !== "running" }),
+              Effect.timeout("5 seconds"),
+            )
             expect(info.status).toBe("killed")
             expect(yield* Effect.promise(() => fs.readFile(info.file, "utf8"))).toBe("first\nsecond\n")
-            expect(result).toEqual({
+            const message = result?.error?.message?.replace("; it is still being stopped", "")
+            expect({ ...result, error: { ...result?.error, message } }).toEqual({
               status: "error",
               error: {
                 type: "tool.execution",
