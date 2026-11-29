@@ -9,14 +9,15 @@ import path from "path"
  *
  * On Windows, Bun re-arms the watch of a deleted directory forever: every pass emits
  * a `rename` naming the directory itself and never an error, so the watch spins a
- * core in the kernel until `close()`. Only events about the directory itself (its
- * full path, or its base name as inotify reports it) pay for the existence check.
+ * core in the kernel until `close()`. libuv reports the full path only for a deleted
+ * directory, so that closes the watch even when a new directory already took the
+ * name. inotify reports the base name, which a child can share, so that case
+ * checks that the directory is gone.
  */
 export function attach(watcher: FSWatcher, directory: string, end?: () => void) {
   watcher.on("change", (event, file) => {
     if (event !== "rename" || typeof file !== "string") return
-    if (!path.isAbsolute(file) && file !== path.basename(directory)) return
-    if (existsSync(directory)) return
+    if (!path.isAbsolute(file) && (file !== path.basename(directory) || existsSync(directory))) return
     watcher.close()
     end?.()
   })

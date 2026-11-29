@@ -1,4 +1,5 @@
 import { describe, expect } from "bun:test"
+import { mkdirSync, rmSync } from "fs"
 import fs from "fs/promises"
 import path from "path"
 import { Deferred, Effect, Fiber, Option, Stream } from "effect"
@@ -9,6 +10,7 @@ import { testEffect } from "../lib/effect"
 
 const describeNative = process.env.CI ? describe.skip : describe
 const it = testEffect(AppNodeBuilder.build(Watcher.node))
+const windowsTest = process.platform === "win32" ? it.live : it.live.skip
 
 const watchFile = (file: string) =>
   Effect.gen(function* () {
@@ -45,6 +47,23 @@ describeNative("Watcher on a vanished directory", () => {
         const ended = yield* Fiber.joinAll([agents, claude]).pipe(Effect.timeoutOption("5 seconds"))
         expect(Option.isSome(ended)).toBe(true)
         expect(yield* cpuOver(1000)).toBeLessThan(400)
+      }),
+    ),
+  )
+
+  // Only libuv on Windows keeps a deleted directory's watch alive; inotify drops it itself.
+  windowsTest("ends the watch of a deleted directory that is recreated at once", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const directory = path.join(tmp.path, "worktree")
+        yield* Effect.promise(() => fs.mkdir(directory))
+        const agents = yield* watchFile(path.join(directory, "AGENTS.md"))
+        // In one tick, so the directory exists again before the watch hears it was deleted.
+        yield* Effect.sync(() => {
+          rmSync(directory, { recursive: true, force: true })
+          mkdirSync(directory)
+        })
+        expect(Option.isSome(yield* Fiber.join(agents).pipe(Effect.timeoutOption("5 seconds")))).toBe(true)
       }),
     ),
   )
