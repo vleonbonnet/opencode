@@ -172,7 +172,7 @@ export const CodeActionInput = Schema.Struct({
       'Call tools statically as tools.<ns>.<tool>(...) or tools["ns-name"].tool(...); each is authorized once at creation to run unattended.',
       "A shell command still running at its timeout is stopped and the call throws; it never moves to the background.",
       "Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs.",
-      "Event triggers also receive input.event = { id, timestamp, data }; data follows the event type's payloadSchema.",
+      "Event triggers also receive input.event = { id, timestamp, data, truncated? }; data follows the event type's payloadSchema, and truncated: true means events before this one may have been missed.",
       "Return nothing, or { state?, done?, send? }. JSON state is kept for the next run; done: true stops. lastOutput shows the delivery target and any logs.",
       "Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent } } } starts a permitted child that does not report back. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done.",
       'Example code string: if (runs < 2) return; return { done: true, send: { prompt: "Three checks elapsed. Review the build." } }',

@@ -6,10 +6,12 @@ import { LocationLifecycle } from "../location-lifecycle.js"
 import { Mcp } from "../mcp/index.js"
 
 export type Message = Extract<Mcp.EventUpdate, { type: "event" }>
+/** `truncated` is set only on the first event after a gap, when events before it may have been missed. */
 export const input = (message: Message) => ({
   id: message.event.eventId,
   timestamp: message.event.timestamp,
   data: message.event.data,
+  ...(message.truncated && { truncated: true as const }),
 })
 
 /** Fails unless the server is connected and offers this event type for push with these arguments. */
