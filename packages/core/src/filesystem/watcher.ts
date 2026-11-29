@@ -12,6 +12,8 @@ import { watch } from "node:fs"
 import path from "path"
 import loadBinding from "./watcher-binding.js"
 
+import { VanishedWatch } from "./vanished-watch.js"
+
 const SUBSCRIBE_TIMEOUT_MS = 10_000
 
 const watcher = lazy((): typeof ParcelWatcher | undefined => {
@@ -52,7 +54,7 @@ type Target = {
 
 export interface NativeInterface {
   readonly subscribe: (
-    input: Target & { readonly publish: (update: Update) => void },
+    input: Target & { readonly publish: (update: Update) => void; readonly end?: () => void },
   ) => Effect.Effect<Subscription | undefined>
 }
 
@@ -97,6 +99,7 @@ export const layer = (options?: Options) =>
               native.subscribe({
                 ...key,
                 publish: (update) => PubSub.publishUnsafe(pubsub, update),
+                end: () => void Effect.runFork(PubSub.shutdown(pubsub)),
               }),
               (subscription) =>
                 subscription
@@ -220,6 +223,7 @@ export const nativeLayer = Layer.succeed(
             subscription.on("error", (error: unknown) =>
               Effect.runFork(Effect.logError("watcher callback failed", { path: directory, error })),
             )
+            VanishedWatch.attach(subscription, directory, input.end)
             return { unsubscribe: () => Promise.resolve(subscription.close()), backend: "node" }
           }),
           // A missing directory (ENOENT) ends subscriber streams instead of crashing the watch.
