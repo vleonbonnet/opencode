@@ -12,6 +12,7 @@ import { watch } from "node:fs"
 import path from "path"
 import loadBinding from "./watcher-binding.js"
 
+import { StatFilter } from "./stat-filter.js"
 import { VanishedWatch } from "./vanished-watch.js"
 
 const SUBSCRIBE_TIMEOUT_MS = 10_000
@@ -209,6 +210,13 @@ export const nativeLayer = Layer.succeed(
       if (input.type === "file" || input.type === "entries") {
         const directory = input.type === "file" ? path.dirname(input.target) : input.target
         const names = new Set(input.type === "file" ? [path.basename(input.target)] : input.names)
+        input = {
+          ...input,
+          publish: StatFilter.publishChanged(
+            input.publish,
+            [...names].map((name) => path.join(directory, name)),
+          ),
+        }
         return Effect.try({
           try: () =>
             watch(directory, { recursive: false }, (_event, file) => {
