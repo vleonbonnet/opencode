@@ -139,6 +139,10 @@ import { rowsAfter, rowsBefore, rowWeight } from "./mount-budget"
 export { InlineToolRow } from "./message-parts"
 export { toolDisplay } from "./message-parts"
 
+import { isProgressUpdate, progressUpdateMarkdown } from "../../util/progress-update"
+import { ProgressUpdatePart } from "./progress-update"
+import { QuestionRowBody } from "./question-body"
+
 addDefaultParsers(parsers.parsers)
 
 // Exclude temporary bottom space when measuring the real transcript height.
@@ -2005,6 +2009,13 @@ function SessionPartView(props: {
               last={false}
             />
           </Match>
+          <Match when={isProgressUpdate(item())}>
+            <ProgressUpdatePart
+              part={item() as SessionMessageAssistantReasoning}
+              message={message() as SessionMessageAssistant}
+              last={false}
+            />
+          </Match>
           <Match when={item().type === "reasoning"}>
             <ReasoningPart
               part={item() as SessionMessageAssistantReasoning}
@@ -3656,6 +3667,7 @@ function Question(props: ToolProps) {
             <For each={questions()}>
               {(q, i) => (
                 <box flexDirection="column">
+                  <QuestionRowBody questions={props.input.questions} index={i()} />
                   <text fg={theme.text.muted}>{q.question}</text>
                   <text fg={theme.text.base}>{format(answers()?.[i()])}</text>
                 </box>
@@ -3729,6 +3741,7 @@ function formatSessionTranscript(
     if (message.type !== "assistant") return []
     const content = message.content.flatMap((item) => {
       if (item.type === "text") return [item.text]
+      if (isProgressUpdate(item)) return [progressUpdateMarkdown(item.text, "\n\n")].filter(Boolean)
       if (item.type === "reasoning") return thinking ? [`_Thinking:_\n\n${item.text}`] : []
       if (!tools) return []
       const input = typeof item.state.input === "string" ? item.state.input : JSON.stringify(item.state.input, null, 2)

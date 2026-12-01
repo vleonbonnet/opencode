@@ -297,6 +297,10 @@ export function createSessionRows(
           { type: "reasoning", time: { completed: event.created } },
         )
     }),
+    // Fork: a progress update streamed as a thought; it leaves the thought's group once its end marks it.
+    data.on("session.reasoning.ended", (event) => {
+      if (event.data.sessionID === sessionID() && event.data.progress) rebuild()
+    }),
     data.on("session.tool.input.started", (event) => {
       if (event.data.sessionID === sessionID())
         appendPart(

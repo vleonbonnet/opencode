@@ -19,6 +19,8 @@ import type { EntryLayout, RunEntryBody, ScrollbackOptions, StreamCommit, TurnSu
 import { todoMarker } from "../util/todo"
 import { PatchDiff } from "../component/patch-diff"
 
+import { RunMarkdownBody } from "./footer.form-body"
+
 export function entryGroupKey(commit: StreamCommit): string | undefined {
   if (!commit.partID) {
     return undefined
@@ -287,6 +289,13 @@ export function RunEntryContent(props: {
           <box width="100%" flexDirection="column" gap={1}>
             {question_snapshot()!.items.map((item) => (
               <box width="100%" flexDirection="column" gap={0}>
+                <RunMarkdownBody
+                  content={item.body}
+                  fg={theme().block.muted}
+                  syntax={theme().block.syntax}
+                  mono={props.opts?.mono}
+                  marginBottom={1}
+                />
                 <text width="100%" wrapMode="word" fg={theme().block.muted}>
                   {item.question}
                 </text>

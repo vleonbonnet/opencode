@@ -36,6 +36,8 @@ import { canonicalToolName, normalizeTool, toolOutputText, toolView } from "./to
 import { toolDisplayContent } from "../util/tool-display"
 import { isRecord } from "../util/record"
 
+import { progressNoteCommit } from "./progress-update"
+
 const CHILD_MESSAGE_LIMIT = 80
 const CHILD_FRAME_LIMIT = 80
 const CHILD_EVENT_BUFFER_LIMIT = 64
@@ -275,6 +277,13 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
     child.frames[index] = { key, commit }
   }
 
+  // Fork: a progress update's note takes its thought's place whatever the thinking setting; an empty one shows nothing.
+  const setProgressNote = (child: ChildState, key: string, note: StreamCommit | undefined) => {
+    if (note) return setFrame(child, key, note)
+    const index = child.frames.findIndex((item) => item.key === key)
+    if (index !== -1) child.frames.splice(index, 1)
+  }
+
   const applyMeta = (child: ChildState, meta: Record<string, unknown> | undefined) => {
     if (!meta) return
     const agent = text(meta.agent)
@@ -367,6 +376,10 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
         if (item.type === "reasoning") {
           const fragment = fragmentRef(message.id, "reasoning", reasoningOrdinal++)
           const update = child.fragments.project(fragment, item.text, true)
+          if (item.progress) {
+            setProgressNote(child, update.key, progressNoteCommit(fragment, item.text))
+            continue
+          }
           if (input.thinking)
             setFrame(child, update.key, {
               kind: "reasoning",
@@ -739,6 +752,10 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
         fragmentRef(event.data.assistantMessageID, "reasoning", event.data.ordinal),
         event.data.text,
       )
+      if (event.data.progress) {
+        setProgressNote(child, update.key, progressNoteCommit(update, event.data.text))
+        return notifyDetail(child)
+      }
       if (!input.thinking) return
       setFrame(child, update.key, {
         kind: "reasoning",

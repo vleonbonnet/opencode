@@ -36,9 +36,13 @@ import type { RunFooterTheme } from "./theme"
 import type { FormCancel, FormReply, MiniFormRequest } from "./types"
 import { stringWidth } from "../util/string-width"
 
+import { RunMarkdownBody } from "./footer.form-body"
+import type { RunBlockTheme } from "./theme"
+
 export function RunFormBody(props: {
   request: MiniFormRequest
   theme: RunFooterTheme
+  block?: RunBlockTheme
   onReply: (input: FormReply) => void | Promise<void>
   onCancel: (input: FormCancel) => void | Promise<void>
   openExternal?: (url: string) => Promise<unknown>
@@ -404,6 +408,12 @@ export function RunFormBody(props: {
           </Show>
           <Show when={!unsupported() && answerField() && !confirm()}>
             <box width="100%" flexDirection="column" flexShrink={0} gap={compact() ? 0 : 1}>
+              <RunMarkdownBody
+                content={answerField()!.body}
+                fg={props.theme.text}
+                syntax={props.block?.syntax}
+                mono={props.mono}
+              />
               <text width="100%" fg={props.theme.text} wrapMode="word" flexShrink={0}>
                 {answerField()!.description ?? formLabel(answerField()!)}
                 {answerField()!.required ? " (required)" : ""}

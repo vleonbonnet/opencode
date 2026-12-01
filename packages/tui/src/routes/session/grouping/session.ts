@@ -1,6 +1,8 @@
 import type { SessionMessageAssistant, SessionMessageInfo } from "@opencode/client"
 import { groupEntries, mergeGroups, splitGroups, type GroupNode } from "./tree"
 
+import { isProgressUpdate } from "../../../util/progress-update"
+
 export type PartRef = {
   messageID: string
   partID: string
@@ -84,6 +86,7 @@ const explorationTools = new Set(["read", "glob", "grep", "webfetch", "websearch
  */
 export function partPath(part: AppendPart, verbosity: Verbosity): readonly GroupKind[] {
   if (part.type === "tool" && part.name.toLowerCase() === "question") return []
+  if (isProgressUpdate(part)) return []
   const activity: GroupKind[] = verbosity === "low" && part.type !== "text" ? ["activity"] : []
   if (part.type === "reasoning") return [...activity, "reasoning"]
   if (part.type === "tool" && explorationTools.has(part.name.toLowerCase())) return [...activity, "exploration"]

@@ -36,6 +36,8 @@ import type {
   StreamCommit,
 } from "./types"
 
+import { progressNoteCommits } from "./progress-update"
+
 type Trace = {
   write(type: string, data?: unknown): void
 }
@@ -868,6 +870,10 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       if (item.type === "reasoning") {
         const fragment = fragmentRef(message.id, "reasoning", reasoningOrdinal++)
         const update = state.fragments.project(fragment, item.text, render)
+        if (item.progress) {
+          write(progressNoteCommits(state.fragments, fragment, item.text, render))
+          continue
+        }
         if (render && input.thinking && item.text.length > update.previous.length)
           write([
             {
@@ -1253,6 +1259,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
         fragmentRef(event.data.assistantMessageID, "reasoning", event.data.ordinal),
         event.data.text,
       )
+      if (event.data.progress) return write(progressNoteCommits(state.fragments, update, event.data.text, true))
       if (input.thinking && event.data.text.length > update.previous.length)
         write([
           {

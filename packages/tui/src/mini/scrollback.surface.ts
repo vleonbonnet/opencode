@@ -22,6 +22,8 @@ import { entryWriter, sameEntryGroup, separatorRows, spacerWriter, turnSummaryWr
 import { type RunTheme } from "./theme"
 import type { RunEntryBody, ScrollbackOptions, StreamCommit } from "./types"
 
+import { progressNoteSupersedes } from "./progress-update"
+
 type ActiveBody = Exclude<RunEntryBody, { type: "none" | "structured" }>
 
 type ActiveEntry = {
@@ -454,6 +456,7 @@ export class RunScrollbackStream {
 
   public async append(commit: StreamCommit): Promise<void> {
     if (this.destroyed || this.renderer.isDestroyed) return
+    if (this.active && progressNoteSupersedes(commit, this.active)) this.resetActive()
     const same = sameEntryGroup(this.tail, commit)
     if (!same || commit.image) {
       this.markRendered(await this.finishActive(false))

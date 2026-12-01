@@ -30,6 +30,8 @@ import { isRecord } from "../util/record"
 import { parseTodos, todoMarker } from "../util/todo"
 import type { RunEntryBody, StreamCommit, ToolSnapshot } from "./types"
 
+import { questionBody } from "./form-body"
+
 export { canonicalToolName } from "../util/tool-display"
 
 type ToolView = {
@@ -637,6 +639,7 @@ function snapQuestion(p: ToolProps): ToolSnapshot {
     const answer = list<string>(answers[i]).filter((entry) => typeof entry === "string")
     return {
       question: item.question || `Question ${i + 1}`,
+      ...questionBody(item),
       answer: answer.length > 0 ? answer.join(", ") : "(no answer)",
     }
   })

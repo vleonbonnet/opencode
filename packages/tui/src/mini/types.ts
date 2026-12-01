@@ -235,6 +235,7 @@ type ToolQuestionSnapshot = {
   kind: "question"
   items: Array<{
     question: string
+    body?: string
     answer: string
   }>
   tail: string

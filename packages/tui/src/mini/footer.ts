@@ -65,6 +65,8 @@ import type {
   StreamCommit,
 } from "./types"
 
+import { formBodyRows } from "./form-body"
+
 type CycleResult = {
   modelLabel?: string
   status?: string
@@ -747,7 +749,7 @@ export class RunFooter implements FooterApi {
       type === "permission"
         ? this.base + PERMISSION_ROWS
         : type === "form"
-          ? this.base + FORM_ROWS
+          ? this.base + FORM_ROWS + formBodyRows(this.view(), this.renderer.terminalWidth)
           : ["command", "skill", "agent", "model", "variant", "settings"].includes(route)
             ? 1 + panel.frame + panel.limit
             : route === "queued-menu" || route === "subagent-menu"

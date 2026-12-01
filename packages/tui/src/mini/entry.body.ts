@@ -100,7 +100,7 @@ function monoBody(body: RunEntryBody): RunEntryBody {
     return textBody([snapshot.title, ...snapshot.rows, snapshot.tail].filter(Boolean).join("\n"))
   }
   return textBody(
-    ["# Questions", ...snapshot.items.flatMap((item) => [item.question, item.answer]), snapshot.tail]
+    ["# Questions", ...snapshot.items.flatMap((item) => [item.body, item.question, item.answer]), snapshot.tail]
       .filter(Boolean)
       .join("\n"),
   )

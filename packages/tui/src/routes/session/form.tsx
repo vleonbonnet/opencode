@@ -36,6 +36,8 @@ import {
 } from "../../util/form"
 import type { FormAnswerField } from "../../util/form"
 
+import { FormFieldBody } from "../../ui/form-field-body"
+
 export const FORM_MODE = "form"
 
 function truncate(label: string, max: number) {
@@ -881,6 +883,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
 
         <Show when={!confirm() && answerField()}>
           <box paddingLeft={1} gap={1}>
+            <FormFieldBody body={answerField()!.body} mode={FORM_MODE} surface="form" />
             <box>
               <text fg={theme.text.base}>{answerField()!.description ?? formLabel(answerField()!)}</text>
             </box>

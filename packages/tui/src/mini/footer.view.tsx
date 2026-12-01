@@ -906,6 +906,7 @@ export function RunFooterView(props: RunFooterViewProps) {
                               <RunFormBody
                                 request={value.request}
                                 theme={theme()}
+                                block={block()}
                                 state={formStates.get(value.request.id) ?? createFormBodyState(value.request)}
                                 onState={(state) => {
                                   if (!formsAbsent && !settledForms.has(state.formID))

@@ -46,6 +46,8 @@ import {
   type FormAnswerField,
 } from "../util/form"
 
+import { FormFieldBody } from "../ui/form-field-body"
+
 const INTEGRATION_PRIORITY: Record<string, number> = {
   opencode: 0,
   "opencode-go": 1,
@@ -1068,6 +1070,7 @@ function StringChoiceField(props: {
       }}
     >
       <box gap={1}>
+        <FormFieldBody body={props.field.body} mode="modal" surface="dialog" />
         <Show when={props.field.description}>
           {(description) => <text fg={theme.text.muted}>{description()}</text>}
         </Show>
@@ -1171,8 +1174,9 @@ function textAnswer(
             }}
             description={() => (
               // An empty box would still take a row in the prompt's gap, so render nothing without content.
-              <Show when={field.description || error()}>
+              <Show when={field.body || field.description || error()}>
                 <box gap={1}>
+                  <FormFieldBody body={field.body} mode="modal" surface="dialog" />
                   <Show when={field.description}>
                     {(description) => <text fg={theme.text.muted}>{description()}</text>}
                   </Show>
