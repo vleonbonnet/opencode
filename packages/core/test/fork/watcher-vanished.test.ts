@@ -5,12 +5,14 @@ import path from "path"
 import { Deferred, Effect, Fiber, Option, Stream } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Watcher } from "@opencode/core/filesystem/watcher"
+import { VanishedWatch } from "@opencode/core/filesystem/vanished-watch"
 import { withTempDir } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 
 const describeNative = process.env.CI ? describe.skip : describe
 const it = testEffect(AppNodeBuilder.build(Watcher.node))
 const windowsTest = process.platform === "win32" ? it.live : it.live.skip
+const macTest = process.platform === "darwin" ? it.live : it.live.skip
 
 const watchFile = (file: string) =>
   Effect.gen(function* () {
@@ -86,6 +88,35 @@ describeNative("Watcher on a vanished directory", () => {
         })
         const update = yield* Fiber.join(first).pipe(Effect.timeoutOption("5 seconds"))
         expect(Option.flatten(update).pipe(Option.map((item) => item.path))).toEqual(Option.some(file))
+      }),
+    ),
+  )
+
+  // macOS reports nothing when a watched directory is deleted, so a timer checks that it still exists.
+  macTest("keeps the watch of a directory that still exists, and stops checking once no watch is left", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const directory = path.join(tmp.path, "kept")
+        const file = path.join(directory, "AGENTS.md")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(directory)
+          await fs.writeFile(file, "agents")
+        })
+        const watcher = yield* Watcher.Service
+        const ready = yield* Deferred.make<void>()
+        const updates = yield* watcher.subscribe({ path: file, type: "file" }, Deferred.succeed(ready, undefined))
+        const first = yield* updates.pipe(Stream.runHead, Effect.forkScoped)
+        yield* Deferred.await(ready)
+        expect(VanishedWatch.pollingDirectories()).toContain(directory)
+        yield* Effect.promise(async () => {
+          await Bun.sleep(VanishedWatch.POLL_MS + 500)
+          await fs.writeFile(file, "changed")
+        })
+        const update = yield* Fiber.join(first).pipe(Effect.timeoutOption("5 seconds"))
+        expect(Option.flatten(update).pipe(Option.map((item) => item.path))).toEqual(Option.some(file))
+        // The watch ended with its subscriber, so the directory is no longer checked.
+        yield* Effect.promise(() => Bun.sleep(100))
+        expect(VanishedWatch.pollingDirectories()).not.toContain(directory)
       }),
     ),
   )
