@@ -626,6 +626,7 @@ export type SessionMessageAssistantText = { type: "text"; text: string; native?:
 export type SessionMessageAssistantReasoning = {
   type: "reasoning"
   text: string
+  progress?: boolean
   native?: SessionMessageNative
   time?: { created: number; completed?: number }
 }
@@ -659,6 +660,7 @@ export type FormNumberField = {
   key: string
   title?: string
   description?: string
+  body?: string
   required?: boolean
   hidden?: boolean
   when?: Array<FormWhen>
@@ -672,6 +674,7 @@ export type FormIntegerField = {
   key: string
   title?: string
   description?: string
+  body?: string
   required?: boolean
   hidden?: boolean
   when?: Array<FormWhen>
@@ -685,6 +688,7 @@ export type FormBooleanField = {
   key: string
   title?: string
   description?: string
+  body?: string
   required?: boolean
   hidden?: boolean
   when?: Array<FormWhen>
@@ -696,6 +700,7 @@ export type FormStringField = {
   key: string
   title?: string
   description?: string
+  body?: string
   required?: boolean
   hidden?: boolean
   when?: Array<FormWhen>
@@ -714,6 +719,7 @@ export type FormMultiselectField = {
   key: string
   title?: string
   description?: string
+  body?: string
   required?: boolean
   hidden?: boolean
   when?: Array<FormWhen>
@@ -757,6 +763,7 @@ export type SessionMessageAssistantText1 = { type: "text"; text: string; native?
 export type SessionMessageAssistantReasoning1 = {
   type: "reasoning"
   text: string
+  progress?: boolean
   native?: SessionMessageNative1
   time?: { created: number; completed?: number }
 }
@@ -998,6 +1005,7 @@ export type FormStringField1 = {
   key: string
   title?: string
   description?: string
+  body?: string
   required?: boolean
   hidden?: boolean
   when?: Array<FormWhen1>
@@ -1016,6 +1024,7 @@ export type FormNumberField1 = {
   key: string
   title?: string
   description?: string
+  body?: string
   required?: boolean
   hidden?: boolean
   when?: Array<FormWhen1>
@@ -1029,6 +1038,7 @@ export type FormIntegerField1 = {
   key: string
   title?: string
   description?: string
+  body?: string
   required?: boolean
   hidden?: boolean
   when?: Array<FormWhen1>
@@ -1042,6 +1052,7 @@ export type FormBooleanField1 = {
   key: string
   title?: string
   description?: string
+  body?: string
   required?: boolean
   hidden?: boolean
   when?: Array<FormWhen1>
@@ -1053,6 +1064,7 @@ export type FormMultiselectField1 = {
   key: string
   title?: string
   description?: string
+  body?: string
   required?: boolean
   hidden?: boolean
   when?: Array<FormWhen1>
@@ -1691,6 +1703,7 @@ export type SessionReasoningEnded = {
     assistantMessageID: SessionMessageID
     ordinal: number
     text: string
+    progress?: boolean
     native?: SessionMessageNative1
   }
 }
@@ -3889,6 +3902,7 @@ export type SessionFormCreateInput = {
           readonly key: string
           readonly title?: string
           readonly description?: string
+          readonly body?: string
           readonly required?: boolean
           readonly hidden?: boolean
           readonly when?: ReadonlyArray<{
@@ -3914,6 +3928,7 @@ export type SessionFormCreateInput = {
           readonly key: string
           readonly title?: string
           readonly description?: string
+          readonly body?: string
           readonly required?: boolean
           readonly hidden?: boolean
           readonly when?: ReadonlyArray<{
@@ -3930,6 +3945,7 @@ export type SessionFormCreateInput = {
           readonly key: string
           readonly title?: string
           readonly description?: string
+          readonly body?: string
           readonly required?: boolean
           readonly hidden?: boolean
           readonly when?: ReadonlyArray<{
@@ -3946,6 +3962,7 @@ export type SessionFormCreateInput = {
           readonly key: string
           readonly title?: string
           readonly description?: string
+          readonly body?: string
           readonly required?: boolean
           readonly hidden?: boolean
           readonly when?: ReadonlyArray<{
@@ -3960,6 +3977,7 @@ export type SessionFormCreateInput = {
           readonly key: string
           readonly title?: string
           readonly description?: string
+          readonly body?: string
           readonly required?: boolean
           readonly hidden?: boolean
           readonly when?: ReadonlyArray<{
@@ -3991,6 +4009,7 @@ export type SessionFormCreateInput = {
           readonly key: string
           readonly title?: string
           readonly description?: string
+          readonly body?: string
           readonly required?: boolean
           readonly hidden?: boolean
           readonly when?: ReadonlyArray<{
@@ -4016,6 +4035,7 @@ export type SessionFormCreateInput = {
           readonly key: string
           readonly title?: string
           readonly description?: string
+          readonly body?: string
           readonly required?: boolean
           readonly hidden?: boolean
           readonly when?: ReadonlyArray<{
@@ -4032,6 +4052,7 @@ export type SessionFormCreateInput = {
           readonly key: string
           readonly title?: string
           readonly description?: string
+          readonly body?: string
           readonly required?: boolean
           readonly hidden?: boolean
           readonly when?: ReadonlyArray<{
@@ -4048,6 +4069,7 @@ export type SessionFormCreateInput = {
           readonly key: string
           readonly title?: string
           readonly description?: string
+          readonly body?: string
           readonly required?: boolean
           readonly hidden?: boolean
           readonly when?: ReadonlyArray<{
@@ -4062,6 +4084,7 @@ export type SessionFormCreateInput = {
           readonly key: string
           readonly title?: string
           readonly description?: string
+          readonly body?: string
           readonly required?: boolean
           readonly hidden?: boolean
           readonly when?: ReadonlyArray<{

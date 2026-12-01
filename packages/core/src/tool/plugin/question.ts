@@ -7,6 +7,9 @@ import { Form } from "../../form.js"
 import { Permission } from "../../permission.js"
 import { Question } from "@opencode/schema/question"
 
+import { Session } from "../../session.js"
+import { QuestionBody } from "./question-body.js"
+
 export const name = "question"
 
 export const description = `Use this tool when you need to ask the user questions during execution. This allows you to:
@@ -49,6 +52,8 @@ export const Plugin = {
   id: "opencode.tool.question",
   effect: Effect.fn("QuestionTool.Plugin")(function* (ctx: Context) {
     const forms = yield* Form.Service
+    // Fork: optional, so a host without sessions, such as upstream's tool tests, still builds the tool.
+    const sessions = yield* Effect.serviceOption(Session.Service)
     const permission = yield* Permission.Service
 
     yield* ctx.tool
@@ -56,7 +61,7 @@ export const Plugin = {
         editor.add({
           name,
           options: { codemode: false },
-          description,
+          description: `${description}\n${QuestionBody.note}`,
           input: Input,
           output: Output,
           execute: (input, context) =>
@@ -68,6 +73,7 @@ export const Plugin = {
               })
               .pipe(
                 Effect.mapError((error) => new ToolFailure({ message: "Permission denied: question", error })),
+                Effect.andThen(QuestionBody.check(sessions, input.questions, context)),
                 Effect.andThen(
                   forms
                     .ask({
@@ -119,6 +125,7 @@ function toField(question: Question.Prompt, index: number): Form.Field {
     key: `q${index}`,
     title: question.header,
     description: question.question,
+    ...(question.body === undefined ? {} : { body: question.body }),
     type: question.multiple === true ? "multiselect" : "string",
     options: question.options.map((option) => ({
       value: option.label,

@@ -129,7 +129,12 @@ function representable(field: InputField, keys: ReadonlySet<string>) {
 }
 
 function properties(field: InputField): Array<[string, ElicitationPropertySchema]> {
-  const base = { title: field.title, description: field.description }
+  // Fork: a field's Markdown body leads its description, the one text ACP shows beside it.
+  const base = {
+    title: field.title,
+    description:
+      field.body === undefined ? field.description : [field.body, field.description].filter(Boolean).join("\n\n"),
+  }
   switch (field.type) {
     case "string": {
       if (!hasOptions(field))

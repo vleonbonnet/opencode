@@ -255,18 +255,17 @@ Returns: `{ data: Permission.Request }`
 ## Types
 
 - `FileDiff.Info`: `{ file: string; patch: string; additions: number; deletions: number; status: "added" | "deleted" | "modified"; more?: true }`
-- `Form.BooleanField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "boolean"; default?: boolean }`
+- `Form.BooleanField`: `{ key: string; title?: string; description?: string; body?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "boolean"; default?: boolean }`
 - `Form.Detail`: `{ id: string; sessionID: string; title: string; metadata?: Record<string, unknown>; fields: Form.Fields; state: Form.State }`
 - `Form.ExternalField`: `{ key: string; type: "external"; url: string; title?: string; description?: string }`
 - `Form.Field`: `Form.StringField | Form.NumberField | Form.IntegerField | Form.BooleanField | Form.MultiselectField | Form.ExternalField`
 - `Form.Fields`: `Form.Field[]`
 - `Form.Info`: `{ id: string; sessionID: string; title: string; metadata?: Record<string, unknown>; fields: Form.Fields }`
-- `Form.IntegerField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "integer"; minimum?: number; maximum?: number; default?: number }`
-- `Form.MultiselectField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "multiselect"; options: Form.Option[]; minItems?: number; maxItems?: number; custom?: boolean; default?: string[] }`
-- `Form.NumberField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "number"; minimum?: number; maximum?: number; default?: number }`
-- `Form.Option`: `{ value: string; label: string; description?: string }`
+- `Form.IntegerField`: `{ key: string; title?: string; description?: string; body?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "integer"; minimum?: number; maximum?: number; default?: number }`
+- `Form.MultiselectField`: `{ key, title, description, body, required, hidden, when, type, options, minItems, maxItems, custom, default }`
+- `Form.NumberField`: `{ key: string; title?: string; description?: string; body?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "number"; minimum?: number; maximum?: number; default?: number }`
 - `Form.State`: `{ status: "pending" } | { status: "answered"; answer: Record<string, Form.Value> } | { status: "cancelled"; message?: string }`
-- `Form.StringField`: `{ key, title, description, required, hidden, when, type, format, minLength, maxLength, pattern, placeholder, default, options, custom }`
+- `Form.StringField`: `{ key, title, description, body, required, hidden, when, type, format, minLength, maxLength, pattern, placeholder, default, options, custom }`
 - `Form.Value`: `string | number | boolean | string[]`
 - `Form.When`: `{ key: string; op: "eq" | "neq"; value: string | number | boolean }`
 - `Location.PublicRef`: `{ directory: string }`

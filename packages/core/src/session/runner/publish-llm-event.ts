@@ -163,7 +163,13 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   const native = (metadata: ProviderMetadata | undefined) => metadata?.[input.providerMetadataKey]
   const fragments = (
     name: string,
-    ended: (id: string, value: string, ordinal: number, native?: SessionMessage.Native) => Effect.Effect<void>,
+    ended: (
+      id: string,
+      value: string,
+      ordinal: number,
+      native?: SessionMessage.Native,
+      progress?: boolean,
+    ) => Effect.Effect<void>,
     delta?: (id: string, value: string, ordinal: number) => Effect.Effect<void>,
     single = false,
   ) => {
@@ -219,7 +225,12 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
       }
       return current.ordinal
     })
-    const end = Effect.fnUntraced(function* (id: string, native?: SessionMessage.Native, value?: string) {
+    const end = Effect.fnUntraced(function* (
+      id: string,
+      native?: SessionMessage.Native,
+      value?: string,
+      progress?: boolean,
+    ) {
       const current = chunks.get(id)
       if (!current) return yield* Effect.die(new Error(`${name} end before start: ${id}`))
       if (current.timer) yield* Fiber.interrupt(current.timer)
@@ -229,6 +240,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         value ?? current.values.join(""),
         current.ordinal,
         native === undefined ? current.native : { ...current.native, ...native },
+        progress,
       )
       chunks.delete(id)
       return undefined
@@ -249,7 +261,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   const contentFragments = (name: string, events: typeof SessionEvent.Text | typeof SessionEvent.Reasoning) =>
     fragments(
       name,
-      (_id, value, ordinal, native) =>
+      (_id, value, ordinal, native, progress) =>
         Effect.gen(function* () {
           yield* bus.publish(events.Ended, {
             sessionID: input.sessionID,
@@ -257,6 +269,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
             ordinal,
             text: value,
             native,
+            ...(progress ? { progress } : {}),
           })
         }),
       (_id, value, ordinal) =>
@@ -468,7 +481,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         yield* reasoning.append(event.id, event.text, native(event.providerMetadata))
         return
       case "reasoning-end":
-        yield* reasoning.end(event.id, native(event.providerMetadata), event.text)
+        yield* reasoning.end(event.id, native(event.providerMetadata), event.text, event.progress)
         return
       case "tool-input-start":
         outputStarted = true

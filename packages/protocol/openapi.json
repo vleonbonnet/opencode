@@ -19408,6 +19408,9 @@
           "description": {
             "type": "string"
           },
+          "body": {
+            "type": "string"
+          },
           "required": {
             "type": "boolean"
           },
@@ -19441,6 +19444,9 @@
             "type": "string"
           },
           "description": {
+            "type": "string"
+          },
+          "body": {
             "type": "string"
           },
           "required": {
@@ -19668,6 +19674,9 @@
           "description": {
             "type": "string"
           },
+          "body": {
+            "type": "string"
+          },
           "required": {
             "type": "boolean"
           },
@@ -19731,6 +19740,9 @@
             "type": "string"
           },
           "description": {
+            "type": "string"
+          },
+          "body": {
             "type": "string"
           },
           "required": {
@@ -19801,6 +19813,9 @@
           "description": {
             "type": "string"
           },
+          "body": {
+            "type": "string"
+          },
           "required": {
             "type": "boolean"
           },
@@ -19858,6 +19873,9 @@
           "description": {
             "type": "string"
           },
+          "body": {
+            "type": "string"
+          },
           "required": {
             "type": "boolean"
           },
@@ -19913,6 +19931,9 @@
             "type": "string"
           },
           "description": {
+            "type": "string"
+          },
+          "body": {
             "type": "string"
           },
           "required": {
@@ -19978,6 +19999,9 @@
             "type": "string"
           },
           "description": {
+            "type": "string"
+          },
+          "body": {
             "type": "string"
           },
           "required": {
@@ -20114,6 +20138,9 @@
           "description": {
             "type": "string"
           },
+          "body": {
+            "type": "string"
+          },
           "required": {
             "type": "boolean"
           },
@@ -20176,6 +20203,9 @@
             "type": "string"
           },
           "description": {
+            "type": "string"
+          },
+          "body": {
             "type": "string"
           },
           "required": {
@@ -25338,6 +25368,9 @@
           },
           "text": {
             "type": "string"
+          },
+          "progress": {
+            "type": "boolean"
           },
           "native": {
             "$ref": "#/components/schemas/Session.Message.Native"
@@ -31173,6 +31206,9 @@
               },
               "text": {
                 "type": "string"
+              },
+              "progress": {
+                "type": "boolean"
               },
               "native": {
                 "$ref": "#/components/schemas/Session.Message.Native"

@@ -43,6 +43,8 @@ const FieldBase = {
   key: Schema.String,
   title: Schema.String.pipe(optional),
   description: Schema.String.pipe(optional),
+  // Fork: Markdown shown in full before the field, with the context its answer needs.
+  body: Schema.String.pipe(optional),
   required: Schema.Boolean.pipe(optional),
   hidden: Schema.Boolean.pipe(optional).annotate({
     description: "Skip the interactive authentication prompt and use the default unless an answer is supplied",

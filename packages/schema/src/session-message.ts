@@ -197,6 +197,9 @@ export interface AssistantReasoning extends Schema.Schema.Type<typeof AssistantR
 export const AssistantReasoning = Schema.Struct({
   type: Schema.tag("reasoning"),
   text: Schema.String,
+  // Fork: a progress update, a note the model wrote for the user before a tool call. `text` holds only the provider's
+  // summary of it, normally a sentence or two; the model reads the full note on later requests.
+  progress: Schema.Boolean.pipe(optional),
   native: Native.pipe(optional),
   time: Schema.Struct({
     created: DateTimeUtcFromMillis,

@@ -412,6 +412,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           (match) => {
             match.text = event.data.text
             match.time = { created: match.time?.created ?? created, completed: created }
+            if (event.data.progress) match.progress = true
             if (event.data.native !== undefined) match.native = event.data.native
           },
         )

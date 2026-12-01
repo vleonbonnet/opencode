@@ -491,6 +491,8 @@ export namespace Reasoning {
       assistantMessageID: SessionMessage.ID,
       ordinal: NonNegativeInt,
       text: Schema.String,
+      // Fork: the block is a progress update, and `text` is the provider's summary of it.
+      progress: Schema.Boolean.pipe(optional),
       native: SessionMessage.Native.pipe(optional),
     },
   })

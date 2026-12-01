@@ -11,8 +11,11 @@ import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { Tool } from "@opencode/core/tool"
 import { QuestionTool } from "@opencode/core/tool/plugin/question"
+import { QuestionBody } from "@opencode/core/tool/plugin/question-body"
 import type { Info as ToolInfo } from "@opencode/schema/tool"
 import { Expected } from "../../lib/session-message"
+import { permissionLayer } from "../../lib/permission"
+import { registerToolPlugin } from "../../lib/tool"
 import { host } from "../../plugin/host"
 
 // The upstream layers provide what these effects need. Their service types are local to the upstream file, so the
@@ -292,5 +295,40 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
       const exit = yield* Fiber.join(run)
       expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
       expect(s.declineReports).toEqual([sessionID])
+    })
+
+    scenario("keeps a progress update's mark and refuses a question that only it explained", function* (s) {
+      // The runner's permissions are the Location's; the question's own check is not what this tests.
+      yield* registerToolPlugin(QuestionTool.Plugin).pipe(
+        Effect.provide(permissionLayer({ assert: () => Effect.void })),
+      )
+      const reasoning = (id: string, text: string, progress?: true) => [
+        LLMEvent.reasoningStart({ id }),
+        LLMEvent.reasoningDelta({ id, text }),
+        LLMEvent.reasoningEnd({ id, ...(progress ? { progress } : {}) }),
+      ]
+      yield* s.admit("Ask me")
+      yield* s.llm.push(
+        TestLLM.toolCalls(
+          ...reasoning("reasoning-0", "Checking the thread."),
+          ...reasoning("reasoning-1", "Claude writes: the answer is section 5.", true),
+          LLMEvent.toolCall({
+            id: "call-question",
+            name: "question",
+            input: { questions: [{ question: "Post it?", header: "Reply", options: [] }] },
+          }),
+        ),
+        TestLLM.stop(),
+      )
+      yield* s.resume
+      const [, asked] = yield* s.context
+      expect(asked).toMatchObject(
+        Expected.assistant({}, [
+          { type: "reasoning", text: "Checking the thread." },
+          { type: "reasoning", text: "Claude writes: the answer is section 5.", progress: true },
+          Expected.failedTool({ id: "call-question" }, { error: { message: QuestionBody.refusal } }),
+        ]),
+      )
+      expect(asked).not.toHaveProperty("content.0.progress")
     })
   })

@@ -35,6 +35,8 @@ import { claudeVersion, supportsThinkingBlockBinding, THINKING_BINDING_BETA } fr
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
 
+import { ClaudeProgress } from "./utils/claude-progress.js"
+
 const ADAPTER = "anthropic-messages"
 export const DEFAULT_BASE_URL = "https://api.anthropic.com/v1"
 export const PATH = "/messages"
@@ -1628,7 +1630,7 @@ export const protocol = Protocol.make({
       reasoningSignatures: {},
       lifecycle: Lifecycle.initial(),
     }),
-    step,
+    step: ClaudeProgress.step(step),
   },
   supportsEffortUpdates,
   toolUpdates,

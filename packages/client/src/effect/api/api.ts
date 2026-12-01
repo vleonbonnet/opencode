@@ -1197,6 +1197,7 @@ export type ExperimentalSessionLogOutput =
             readonly assistantMessageID: SessionMessage.ID
             readonly ordinal: number
             readonly text: string
+            readonly progress?: boolean | undefined
             readonly native?: SessionMessage.Native | undefined
           }
         }

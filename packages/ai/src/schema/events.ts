@@ -199,6 +199,11 @@ export const ReasoningEnd = Schema.Struct({
   id: ContentBlockID,
   /** Authoritative complete value; replaces accumulated deltas when present. */
   text: Schema.optional(Schema.String),
+  /**
+   * Fork: the block is a progress update, a note the model wrote for the user before a tool call, and `text` is the
+   * provider's summary of it.
+   */
+  progress: Schema.optional(Schema.Boolean),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "LLM.Event.ReasoningEnd" })
 export type ReasoningEnd = Schema.Schema.Type<typeof ReasoningEnd>

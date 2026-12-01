@@ -32,6 +32,8 @@ import { MistralToolID } from "./utils/mistral-tool-id.js"
 import { ToolStream } from "./utils/tool-stream.js"
 import { concatBytes } from "../utils/bytes.js"
 
+import { ClaudeProgress } from "./utils/claude-progress.js"
+
 const ADAPTER = "bedrock-converse"
 
 export type { Credentials as BedrockCredentials } from "./utils/bedrock-auth.js"
@@ -962,8 +964,8 @@ export const protocol = Protocol.make({
       reasoningSignatures: {},
       reasoningRedactedContent: {},
     }),
-    step,
-    onHalt: (state) => Effect.succeed(onHalt(state)),
+    step: ClaudeProgress.step(step),
+    onHalt: ClaudeProgress.onHalt((state: ParserState) => Effect.succeed(onHalt(state))),
   },
 })
 
