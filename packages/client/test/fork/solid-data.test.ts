@@ -66,3 +66,74 @@ test("records each delegator of a remembered session once", async () => {
     setup.dispose()
   }
 })
+
+test("keeps the progress mark that a reasoning block ends with", async () => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const reasoning = (text: string) => ({ type: "reasoning", text, time: { created: 1 } })
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async () =>
+      Response.json({
+        data: [
+          {
+            id: "msg_assistant",
+            type: "assistant",
+            agent: "build",
+            model: { providerID: "provider", id: "model" },
+            time: { created: 1 },
+            content: [reasoning("")],
+          },
+        ],
+        cursor: {},
+      }),
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
+    dispose,
+  }))
+  const emit = (event: OpenCodeEvent) => listeners.forEach((listener) => listener({ name: event.type, details: event }))
+  const ended = (seq: number, ordinal: number, text: string, progress?: true) =>
+    emit({
+      id: `evt_ended_${seq}`,
+      created: 2,
+      type: "session.reasoning.ended",
+      durable: { aggregateID: "ses_refresh", seq, version: 1 },
+      data: {
+        sessionID: "ses_refresh",
+        assistantMessageID: "msg_assistant",
+        ordinal,
+        text,
+        ...(progress ? { progress } : {}),
+      },
+    })
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    ended(1, 0, "Checking the thread.")
+    emit({
+      id: "evt_started_2",
+      created: 2,
+      type: "session.reasoning.started",
+      durable: { aggregateID: "ses_refresh", seq: 2, version: 1 },
+      data: { sessionID: "ses_refresh", assistantMessageID: "msg_assistant", ordinal: 1 },
+    })
+    ended(3, 1, "Claude writes: the answer is section 5.", true)
+    const content = setup.data.session.message.get("ses_refresh", "msg_assistant")?.content
+    expect(content).toMatchObject([
+      { type: "reasoning", text: "Checking the thread." },
+      { type: "reasoning", text: "Claude writes: the answer is section 5.", progress: true },
+    ])
+    expect(content?.[0]).not.toHaveProperty("progress")
+  } finally {
+    setup.dispose()
+  }
+})
