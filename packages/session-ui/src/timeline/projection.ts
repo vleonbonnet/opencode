@@ -35,6 +35,8 @@ import {
   type TurnThinkingPlacement,
 } from "./turn-phase-machine"
 
+import { progressUpdate, prose } from "./progress"
+
 export { TimelineRow, type PartGroup, type PartRef, type TimelineRowMap, type TurnPhase }
 
 export type ReasoningMode = "hidden" | "compact" | "full"
@@ -200,7 +202,7 @@ export function createReactiveTimelineProjection(input: {
       (content, showReasoning, detail, placeOf) =>
         content.type === "tool"
           ? renderable(content, showReasoning, detail, placeOf)
-          : (content.type === "text" || (detail ? detail.thinking.placement !== "hidden" : showReasoning)) &&
+          : (prose(content) || (detail ? detail.thinking.placement !== "hidden" : showReasoning)) &&
             textVisible().get(content)!(),
       input.timelineDetail?.(),
       input.queuedCompactionIDs?.(),
@@ -584,7 +586,7 @@ export namespace Timeline {
       const appendGroups = (items: typeof refs) => {
         let offset = 0
         groupContent(items, shellToolDefaultOpen, editToolDefaultOpen, commentary, detail, placeOf).forEach((group) => {
-          const tool = group.type !== "part" || items[offset]?.content.type !== "text"
+          const tool = group.type !== "part" || !prose(items[offset]?.content)
           offset += group.type === "part" ? 1 : group.refs.length
           rows.push(
             new TimelineRow.AssistantPart({
@@ -984,7 +986,7 @@ function renderable(
   detail?: TimelineDetail,
   placeOf?: (content: Content) => Place,
 ) {
-  if (content.type === "text") return !!content.text.trim()
+  if (prose(content)) return !!content.text.trim()
 
   if (content.type === "reasoning")
     return (detail ? detail.thinking.placement !== "hidden" : showReasoning) && !!content.text.trim()
@@ -1089,6 +1091,8 @@ function contentGroupType(
   if (content.type === "tool") return toolGroupType(content, shellExpanded, editExpanded, hasContextGroup)
 
   if (content.type === "text") return commentary.has(content) ? "context" : undefined
+
+  if (progressUpdate(content)) return undefined
 
   return "context"
 }

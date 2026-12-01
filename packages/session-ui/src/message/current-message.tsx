@@ -12,6 +12,9 @@ import { currentToolError, currentToolInput, currentToolMetadata, currentToolOut
 import type { UserRun } from "../timeline/user-runs"
 import type { TurnSources } from "../sources/sources"
 
+import { progressUpdate } from "../timeline/progress"
+import { ProgressUpdate } from "./progress-update"
+
 export type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
 
 export { SessionShellMessage } from "../tools/tool-renderer"
@@ -95,6 +98,9 @@ export function SessionAssistantContent(props: {
             onOpenSources={props.onOpenSources}
           />
         )}
+      </Match>
+      <Match when={progressUpdate(props.content) ? props.content : undefined}>
+        {(content) => <ProgressUpdate id={props.contentID} content={content()} />}
       </Match>
       <Match when={props.content.type === "reasoning" ? props.content : undefined}>
         {(content) => (

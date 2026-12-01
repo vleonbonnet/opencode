@@ -1,0 +1,23 @@
+/* Fork: a progress update reads as the agent's words, under a label that says it is a summary. */
+[data-component="progress-update"] {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+
+  [data-slot="progress-update-label"] {
+    font-family: var(--v2-font-family-sans);
+    font-size: 13px;
+    font-weight: 440;
+    line-height: var(--line-height-compact);
+    letter-spacing: -0.04px;
+    color: var(--v2-text-text-muted);
+    user-select: none;
+  }
+}
+
+/* The New timeline trims the agent's text to its line boxes, so the gaps around it read as a row's do. */
+[data-timeline="next"] [data-component="progress-update"] [data-component="markdown"] {
+  text-box: trim-both text;
+}

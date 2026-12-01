@@ -1,0 +1,18 @@
+/* Fork: an answered question's body reads as context, muted like the question below it. */
+[data-component="question-answers"] [data-slot="question-answer-body"] {
+  margin-bottom: 4px;
+
+  [data-component="markdown"] {
+    font-size: 13px;
+    line-height: var(--line-height-base);
+    color: var(--v2-text-text-muted);
+  }
+}
+
+/* The New timeline trims answers to their text, so the body is trimmed as they are. */
+[data-timeline="next"]
+  [data-component="question-answers"]
+  [data-slot="question-answer-body"]
+  [data-component="markdown"] {
+  text-box: trim-both text;
+}

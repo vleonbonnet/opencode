@@ -269,12 +269,13 @@ function MessageTimelineView(
       if (message?.type !== "assistant" || message.time.completed === undefined) return false
       const content = Timeline.resolveContent(message, row.group.ref.partID)
 
-      if (content?.type === "reasoning")
+      if (content?.type === "reasoning" && !content.progress)
         // The New timeline's finished thoughts start closed, so they render at once like any closed row.
         return !(disclosure[row.group.ref.partID] ?? (!props.next && props.data.reasoningMode() === "full"))
 
+      // Fork: a progress update, the reasoning left here, shows its text at once as the agent's text does.
       return (
-        content?.type === "text" &&
+        (content?.type === "text" || content?.type === "reasoning") &&
         content.text.length <= 1024 &&
         !!getReadyMarkdown({ raw: content.text, src: content.text }, `${row.group.ref.partID}:0:full`)
       )

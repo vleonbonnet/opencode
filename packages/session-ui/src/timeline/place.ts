@@ -3,6 +3,8 @@ import { untrack } from "solid-js"
 import { timelineNoticeRequired, type TimelineDetail, type TimelinePlacement } from "./detail"
 import { placeFactOf, scriptChangePaths, scriptFilePartID, type Fact, type PlaceFact } from "./facts"
 
+import { progressPlace, progressUpdate } from "./progress"
+
 /**
  * Where each fact shows, under the Timeline detail setting: its category, whether it stands alone, joins a group or
  * hides, and whether it starts open. The two timelines place a few things differently; `timeline` says which asks.
@@ -67,6 +69,8 @@ export function placeContent(
   commentary = false,
   factOf: PlaceFactOf = placeFactOf,
 ) {
+  if (progressUpdate(content)) return progressPlace
+
   return placeFact(placeableOf(content, factOf), detail, timeline, commentary)
 }
 

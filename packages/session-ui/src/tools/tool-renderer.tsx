@@ -89,6 +89,8 @@ import {
 } from "./run-machine"
 import { LinkedText } from "../components/linked-text"
 
+import { QuestionAnswerBody } from "./question-answer-body"
+
 export function ShellSubmessage(props: { text: string; animate?: boolean }) {
   let widthRef: HTMLSpanElement | undefined
   let valueRef: HTMLSpanElement | undefined
@@ -184,7 +186,9 @@ type ToolMetadata = ReturnType<typeof toolMetadata>
 
 const decodeString = Schema.decodeUnknownOption(Schema.String)
 
-const decodeQuestion = Schema.decodeUnknownOption(Schema.Struct({ question: Schema.String }))
+const decodeQuestion = Schema.decodeUnknownOption(
+  Schema.Struct({ question: Schema.String, body: optional(Schema.String) }),
+)
 
 const decodeAnswer = Schema.decodeUnknownOption(Schema.Array(Schema.String))
 
@@ -2818,6 +2822,7 @@ ToolRegistry.register({
 
                 return (
                   <div data-slot="question-answer-item">
+                    <QuestionAnswerBody body={q.body} />
                     <div data-slot="question-text">
                       <LinkedText text={q.question} />
                     </div>

@@ -37,6 +37,8 @@ import { placeFacts } from "../timeline/projection"
 import { noticeEvent, workKey, type TimelineEvent } from "./events"
 import { echoesUserShell, liveThinkingShows, movedInPlace, textShows } from "./rules"
 
+import { prose } from "../timeline/progress"
+
 type Notice = Exclude<SessionMessageInfo, { type: "user" | "assistant" | "shell" | "idle" }>
 
 type FailedIdle = SessionMessageIdle & {
@@ -159,7 +161,7 @@ export function createNextTimelineProjection(input: {
       shows: (content) =>
         content.type === "tool"
           ? place(content).placement !== "hidden"
-          : (content.type === "text" || detail.thinking.placement !== "hidden") && textVisible().get(content)!(),
+          : (prose(content) || detail.thinking.placement !== "hidden") && textVisible().get(content)!(),
     })
   })
 
@@ -509,7 +511,7 @@ function turnRows(
     const appendGroups = (items: typeof refs) => {
       let offset = 0
       groupContent(items, place, commentary, detail).forEach((group) => {
-        const tool = group.type !== "part" || items[offset]?.content.type !== "text"
+        const tool = group.type !== "part" || !prose(items[offset]?.content)
         offset += group.type === "part" ? 1 : group.refs.length
         rows.push(
           new TimelineRow.AssistantPart({

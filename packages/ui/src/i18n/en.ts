@@ -367,6 +367,7 @@ const source = {
   "ui.message.copyOutput": "Copy output",
   "ui.message.copied": "Copied",
   "ui.message.thought": "Thought",
+  "ui.message.progressUpdate": "Progress update (summary)",
   "ui.message.duration.seconds": "{{count}}s",
   "ui.message.duration.minutesSeconds": "{{minutes}}m {{seconds}}s",
   "ui.message.duration.hoursMinutes": "{{hours}}h {{minutes}}m",

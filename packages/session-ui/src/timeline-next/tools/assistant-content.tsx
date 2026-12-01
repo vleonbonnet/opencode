@@ -13,6 +13,9 @@ import { toolStopped } from "../../timeline/facts"
 import { ThoughtRow } from "./thought"
 import { ToolDisplay } from "./tool-display"
 
+import { ProgressUpdate } from "../../message/progress-update"
+import { progressUpdate } from "../../timeline/progress"
+
 /** One part of an assistant message on its own row: the agent's words, a thought, or a call. */
 export function AssistantContent(props: {
   message: SessionMessageAssistant
@@ -46,6 +49,9 @@ export function AssistantContent(props: {
             onOpenSources={props.onOpenSources}
           />
         )}
+      </Match>
+      <Match when={progressUpdate(props.content) ? props.content : undefined}>
+        {(content) => <ProgressUpdate id={props.contentID} content={content()} />}
       </Match>
       <Match when={props.content.type === "reasoning" ? props.content : undefined}>
         {(content) => (

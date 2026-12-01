@@ -18,6 +18,8 @@ import { useCommand } from "@/shell/commands/command"
 import { useServerSDK } from "@/runtime/server/client"
 import { createQuestionDock } from "./question-controller"
 
+import { QuestionDockBody } from "./question-dock-body"
+
 const IS_MAC = /(Mac|iPod|iPhone|iPad)/.test(navigator.platform)
 
 function Mark(props: { multi: boolean; picked: boolean }) {
@@ -529,6 +531,7 @@ export const SessionQuestionDockClassic: Component<{ request: FormInfo; onSubmit
               data-scrollable={!store.minimized || undefined}
               ref={(el) => (detailsRef = el)}
             >
+              <QuestionDockBody body={store.minimized ? undefined : question()?.field.body} />
               <div
                 data-slot="question-text"
                 style={{

@@ -31,6 +31,8 @@ import {
   type QuestionLoopState,
 } from "./question-switch-machine"
 
+import { QuestionDockBody } from "./question-dock-body"
+
 const IS_MAC = /(Mac|iPod|iPhone|iPad)/.test(navigator.platform)
 
 const group = "Timeline"
@@ -1126,6 +1128,7 @@ export const SessionQuestionDockExperimental: Component<{ request: FormInfo; onS
               }}
             >
               <div data-slot="question-details" ref={(el) => (detailsRef = el)}>
+                <QuestionDockBody body={store.minimized ? undefined : question()?.field.body} />
                 <div
                   data-slot="question-text"
                   style={{

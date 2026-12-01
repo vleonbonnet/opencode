@@ -4,6 +4,8 @@ import { TimelineRow } from "../timeline/timeline-row"
 import { resolveContent } from "./projection"
 import { goal } from "./rules"
 
+import { prose } from "../timeline/progress"
+
 type Content = SessionMessageAssistant["content"][number]
 
 /**
@@ -82,7 +84,7 @@ function gap(
 
 /** What one part shows, so an opened group spaces its items as the timeline spaces rows. */
 export function contentItem(content: Content): TimelineItem {
-  if (content.type === "text") return "prose"
+  if (prose(content)) return "prose"
 
   return "line"
 }

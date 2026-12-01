@@ -1,0 +1,64 @@
+/* Fork: a question's Markdown body, above the question in the dock. */
+
+@property --question-dock-body-fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --question-dock-body-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* While the body is scrolled, its top edge fades; until its end, its bottom edge does. */
+@keyframes question-dock-body-fade {
+  0% {
+    --question-dock-body-fade-top: 0px;
+    --question-dock-body-fade-bottom: 16px;
+  }
+  10% {
+    --question-dock-body-fade-top: 16px;
+  }
+  90% {
+    --question-dock-body-fade-bottom: 16px;
+  }
+  100% {
+    --question-dock-body-fade-top: 16px;
+    --question-dock-body-fade-bottom: 0px;
+  }
+}
+
+[data-component="question-dock-body"] {
+  flex: none;
+  min-inline-size: 0;
+  margin-block-end: 4px;
+  /* The question text's share of the dock, less room for the question and its hint, which stay in view below. */
+  max-block-size: max(80px, calc((var(--question-prompt-max-height, 100dvh) - 120px) * 0.45 - 80px));
+  overflow-y: auto;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+
+  [data-component="markdown"] {
+    font-size: 13px;
+    line-height: var(--line-height-base);
+  }
+}
+
+@supports (animation-timeline: scroll()) {
+  [data-component="question-dock-body"] {
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      #000 var(--question-dock-body-fade-top),
+      #000 calc(100% - var(--question-dock-body-fade-bottom)),
+      transparent
+    );
+    animation: question-dock-body-fade linear both;
+    animation-timeline: scroll(self);
+  }
+}
