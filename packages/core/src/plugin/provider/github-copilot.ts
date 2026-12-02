@@ -625,10 +625,12 @@ function requestMetadata(url: string, body: unknown) {
       ),
     }
   }
-  const content = isRecord(last) && Array.isArray(last.content) ? last.content : []
+  // Fork: a system message after the user's message (an instruction update, a tool change) leaves the turn the user's.
+  const turn = body.messages.findLast((message) => !isRecord(message) || message.role !== "system")
+  const content = isRecord(turn) && Array.isArray(turn.content) ? turn.content : []
   return {
     agent:
-      !isRecord(last) || last.role !== "user" || !content.some((part) => isRecord(part) && part.type !== "tool_result"),
+      !isRecord(turn) || turn.role !== "user" || !content.some((part) => isRecord(part) && part.type !== "tool_result"),
     vision: body.messages.some(
       (message) =>
         isRecord(message) &&
