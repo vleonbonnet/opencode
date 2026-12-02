@@ -55,6 +55,7 @@ import { SessionCache } from "./cache/service.js"
 import { CacheWire } from "./cache/wire.js"
 import { CacheReplay } from "./cache/replay.js"
 import { CacheRequest } from "./cache/request.js"
+import { CacheTools } from "./cache/tools.js"
 
 const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024 // 25 MiB
 const IMAGE_BYTES_TARGET = 15 * 1024 * 1024 // 15 MiB
@@ -394,11 +395,16 @@ export const layer = Layer.effect(
         modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
           ? base.model.route.with({ endpoint: { baseURL: modelHook.baseURL } })
           : base.model.route
-      const request = CacheRequest.summarizedThinking({
+      const built = CacheRequest.summarizedThinking({
         ...base,
         model: route === base.model.route ? base.model : LanguageModel.update(base.model, { route }),
         http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
       })
+      // The tools the Session declared stay the leading ones, and a changed tool is sent as a change in place.
+      const request = yield* CacheTools.apply(
+        { cache, kind, sessionID: session.id, reply: input.cacheKey, dryRun: input.dryRun },
+        built,
+      )
       const hasHttpHooks =
         (yield* hooks.has("session", "http.request", model.ref.providerID)) ||
         (yield* hooks.has("session", "http.response", model.ref.providerID))

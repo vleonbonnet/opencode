@@ -17,6 +17,7 @@ import { SessionCache, THINKING_LOSS, UNKNOWN_BINDING } from "@opencode/schema/s
 import type { Divergence as PublicDivergence, Expiry, PreflightReport } from "@opencode/schema/session-cache"
 import { Schema, type Types } from "effect"
 import { CacheModel } from "./model.js"
+import { CacheTools } from "./tools.js"
 import type { Captured } from "./wire.js"
 
 // Records persist as JSON (KV); the schemas validate what is read back and encode what is written.
@@ -116,6 +117,8 @@ export const SessionRecord = Schema.Struct({
   dropped: Schema.Array(SessionCache.DroppedThinking),
   /** When a request of this Session was last confirmed, or refused. */
   seen: Schema.optional(Schema.Number),
+  /** The tools the Session's requests carry (`CacheTools`), written before each primary request is sent. */
+  tools: Schema.optional(CacheTools.Declarations),
 })
 export type SessionRecord = Types.DeepMutable<typeof SessionRecord.Type>
 
@@ -953,8 +956,9 @@ export function markDropped(record: SessionRecord, blocks: readonly Dropped[]) {
 }
 
 /**
- * Drop what RECORD no longer needs at NOW: the cache snapshot and verifications past two days, thinking bindings and a
- * refusal past a month. Dropped-thinking markers stay for the Session's lifetime. True when nothing is left.
+ * Drop what RECORD no longer needs at NOW: the cache snapshot and verifications past two days, thinking bindings, a
+ * refusal and tool declarations past a month. Dropped-thinking markers stay for the Session's lifetime. True when
+ * nothing is left.
  */
 export function prune(record: SessionRecord, now: number) {
   const seen = record.seen ?? record.last?.time ?? 0
@@ -967,12 +971,15 @@ export function prune(record: SessionRecord, now: number) {
     record.produced = undefined
     record.refused = undefined
   }
+  // Without the thinking bound to them and the cache behind them, a Session's tool declarations protect nothing.
+  if (record.tools && now - Math.max(seen, record.tools.time) >= RETAIN_THINKING) record.tools = undefined
   return (
     !record.last &&
     record.verifications.length === 0 &&
     Object.keys(record.thinking).length === 0 &&
     record.produced === undefined &&
     !record.refused &&
+    record.tools === undefined &&
     record.dropped.length === 0
   )
 }

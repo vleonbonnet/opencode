@@ -1,5 +1,7 @@
 import { describe, expect } from "bun:test"
-import { LLMEvent, type LLMRequest } from "@opencode/ai/effect"
+import { LanguageModel, LLMEvent, type LLMRequest } from "@opencode/ai/effect"
+import { AnthropicMessages } from "@opencode/ai/protocols"
+import { compileHttpRequest } from "@opencode/ai/route"
 import { TestLLM } from "@opencode/ai/testing"
 import { Cause, Effect, Exit, Fiber, Option, Schema, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
@@ -38,6 +40,9 @@ export interface Scenario {
   readonly context: Effect.Effect<ReadonlyArray<unknown>, unknown, unknown>
   readonly bus: Bus.Interface
   readonly declineReports: ReadonlyArray<Session.ID>
+  /** The model the Session's requests resolve to; a scenario may replace it. */
+  currentModel: LanguageModel
+  readonly session: Provided
 }
 
 /** The session runner harness of the upstream SessionRunnerLLM tests, which host these. */
@@ -490,5 +495,105 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
           ),
         ]),
       ])
+    })
+
+    // A Claude model on a route that takes tool changes in place, as `supportsToolUpdates` configures it.
+    const inline = LanguageModel.make({
+      id: "claude-opus-5-5",
+      provider: "fake",
+      route: AnthropicMessages.route,
+      capabilities: { tools: { updates: ["add", "remove", "replace"] } },
+    })
+    const lookup = (description: string): ToolInfo => ({
+      name: "lookup",
+      description,
+      input: Schema.Struct({ text: Schema.String }),
+      output: Schema.String,
+      execute: () => Effect.succeed({ output: "found" }),
+    })
+    const V1 = "Look something up"
+    const V2 = "Look something up. Each lookup may carry a Markdown body."
+    /** Each message of a request: its role, or the tools a change defines and withdraws. */
+    const shape = (request: LLMRequest) =>
+      request.messages.map((message) =>
+        message.role === "system" && message.tools
+          ? `tools ${message.tools.add.map((tool) => `+${tool.name}: ${"description" in tool ? tool.description : ""}`).join(", ")}${message.tools.remove.map((name) => ` -${name}`).join("")}`
+          : message.role,
+      )
+    const lookups = (request: LLMRequest) =>
+      request.tools.flatMap((tool) => (tool.name === "lookup" && "description" in tool ? [tool.description] : []))
+    const body = (request: LLMRequest) =>
+      Effect.map(compileHttpRequest(request, { authenticate: false }), (compiled) => JSON.parse(compiled.body ?? "{}"))
+
+    scenario("sends a changed direct tool in place, after the user message, and again in every later request", function* (s) {
+      s.currentModel = inline
+      const registry = yield* Tool.Service
+      yield* transformTools(registry, { lookup: lookup(V1) }, { codemode: false })
+      yield* s.llm.push(TestLLM.text("One", "text-one"))
+      yield* s.runPrompt("First")
+      // An upgrade or a plugin redefines the tool.
+      yield* transformTools(registry, { lookup: lookup(V2) }, { codemode: false })
+      yield* s.llm.push(TestLLM.text("Two", "text-two"))
+      yield* s.runPrompt("Second")
+      yield* s.llm.push(TestLLM.text("Three", "text-three"))
+      yield* s.runPrompt("Third")
+
+      const [one, two, three] = s.requests
+      expect(lookups(one!)).toEqual([V1])
+      expect(two!.tools).toEqual(one!.tools)
+      expect(three!.tools).toEqual(one!.tools)
+      expect(shape(two!)).toEqual(["user", "assistant", "user", `tools +lookup: ${V2}`])
+      expect(shape(three!)).toEqual(["user", "assistant", "user", `tools +lookup: ${V2}`, "assistant", "user"])
+      // Byte for byte on the wire: the third request starts with everything the second sent.
+      const [second, third] = [yield* body(two!), yield* body(three!)]
+      expect(third.tools).toEqual(second.tools)
+      const withoutMarkers = (messages: ReadonlyArray<{ content: ReadonlyArray<Record<string, unknown>> }>) =>
+        messages.map((message) => ({
+          ...message,
+          content: message.content.map(({ cache_control: _marker, ...block }) => block),
+        }))
+      expect(withoutMarkers(third.messages.slice(0, second.messages.length))).toEqual(withoutMarkers(second.messages))
+      expect(second.messages.at(-1)).toMatchObject({
+        role: "system",
+        content: [{ type: "tool_addition", tool: { definition: { name: "lookup", description: V2 } } }],
+      })
+    })
+
+    scenario("lists the current tools again once a compaction rewrote the history", function* (s) {
+      s.currentModel = inline
+      const registry = yield* Tool.Service
+      yield* transformTools(registry, { lookup: lookup(V1) }, { codemode: false })
+      yield* s.llm.push(TestLLM.text("One", "text-one"))
+      yield* s.runPrompt("First")
+      yield* transformTools(registry, { lookup: lookup(V2) }, { codemode: false })
+      yield* s.llm.push(TestLLM.text("Two", "text-two"))
+      yield* s.runPrompt("Second")
+      yield* s.llm.push(TestLLM.text("## Objective\n- summary", "summary"))
+      yield* s.session.compact({ sessionID })
+      yield* s.resume
+      yield* s.llm.push(TestLLM.text("Three", "text-three"))
+      yield* s.runPrompt("Third")
+
+      const [one, , summary, after] = s.requests
+      // The summary request shares the Session's prefix: the declared tools and the change in place.
+      expect(summary!.tools).toEqual(one!.tools)
+      expect(shape(summary!)).toContain(`tools +lookup: ${V2}`)
+      expect(lookups(after!)).toEqual([V2])
+      expect(shape(after!).some((line) => line.startsWith("tools"))).toBe(false)
+    })
+
+    scenario("sends the current tools, as before, on a route that cannot change them in place", function* (s) {
+      s.currentModel = LanguageModel.make({ id: "claude-opus-5-5", provider: "fake", route: AnthropicMessages.route })
+      const registry = yield* Tool.Service
+      yield* transformTools(registry, { lookup: lookup(V1) }, { codemode: false })
+      yield* s.llm.push(TestLLM.text("One", "text-one"))
+      yield* s.runPrompt("First")
+      yield* transformTools(registry, { lookup: lookup(V2) }, { codemode: false })
+      yield* s.llm.push(TestLLM.text("Two", "text-two"))
+      yield* s.runPrompt("Second")
+
+      const [, two] = s.requests
+      expect(lookups(two!)).toEqual([V2])
+      expect(shape(two!)).toEqual(["user", "assistant", "user"])
     })
   })

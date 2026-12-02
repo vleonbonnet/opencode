@@ -14,12 +14,14 @@ export * as SessionCache from "./service.js"
 // replay as text from then on. Without it nobody is asked: the provider drops them, and the ledger records what it
 // dropped.
 //
-// Records persist in KV: `session-cache:<sessionID>` per Session, `prompt-cache:<namespace>` per cache namespace. The
-// service keeps decoded copies of the ones it uses, so a request never waits on decoding them; every change is
-// written through. Another process sharing the database does not see this process's copies.
+// Records persist in KV: `session-cache:<sessionID>` per Session, `prompt-cache:<namespace>` per cache namespace, and
+// `tool-definition:<hash>` per tool definition a Session sent in its leading tools (`CacheTools`). The service keeps
+// decoded copies of the ones it uses, so a request never waits on decoding them; every change is written through.
+// Another process sharing the database does not see this process's copies.
 
 import { STALE_THINKING_ERROR, THINKING_LOSS } from "@opencode/schema/session-cache"
 import type { DroppedThinking, Expiry, PreflightReport, StaleThinking } from "@opencode/schema/session-cache"
+import type { ToolDefinition } from "@opencode/ai/effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { and, eq, inArray } from "drizzle-orm"
 import { Cause, Clock, Context, Duration, Effect, Layer, Option, Schedule, Schema, Stream } from "effect"
@@ -34,6 +36,7 @@ import { SessionSchema } from "../schema.js"
 import { SessionMessageTable } from "../sql.js"
 import { CacheLedger } from "./ledger.js"
 import { CacheModel } from "./model.js"
+import { CacheTools } from "./tools.js"
 import type { CacheWire } from "./wire.js"
 
 export type Report = PreflightReport
@@ -65,6 +68,8 @@ export interface Send {
   readonly snapshot: boolean
   /** How a Step's request treats stale thinking, where opencode chooses it. */
   readonly mode?: CacheLedger.Mode
+  /** The request's leading tools as the Session built them, archived under the ledger's hash of each (`CacheTools`). */
+  readonly tools?: ReadonlyArray<ToolDefinition>
 }
 
 export type Verdict =
@@ -136,6 +141,15 @@ export interface Interface {
    * for every Session whose tip entry is live.
    */
   readonly expiries: Effect.Effect<ReadonlyMap<SessionSchema.ID, Expiry>>
+  /** What the Session's record knows of the tools its requests carry (`CacheTools`). */
+  readonly declarations: (sessionID: SessionSchema.ID) => Effect.Effect<CacheTools.Stored>
+  /** Record the tools a Session's primary request carries, before it is sent. */
+  readonly declare: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly declarations: CacheTools.Declarations
+  }) => Effect.Effect<void>
+  /** The tool definitions Sessions sent in their leading tools, by the ledger's hash of each. */
+  readonly archived: Effect.Effect<ReadonlyMap<string, ToolDefinition>>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionCache") {}
@@ -160,6 +174,15 @@ const decodeEntries = (value: unknown): CacheLedger.Entries =>
   value === undefined
     ? {}
     : ((Option.getOrUndefined(decodeEntriesOption(value)) as CacheLedger.Entries | undefined) ?? {})
+const ArchivedJson = Schema.toCodecJson(CacheTools.Archived)
+const decodeArchived = Schema.decodeUnknownOption(ArchivedJson)
+const encodeArchived = Schema.encodeSync(ArchivedJson)
+const encodeDeclarations = Schema.encodeSync(Schema.toCodecJson(CacheTools.Declarations))
+/** What declarations carry, apart from when they were written. */
+const carried = (declarations: CacheTools.Declarations | undefined) =>
+  declarations === undefined ? undefined : JSON.stringify(encodeDeclarations({ ...declarations, time: 0 }))
+// An archived definition a Session sends again is marked used at most this often; one unused for a month goes.
+const ARCHIVE_REFRESH = 24 * 60 * 60_000
 
 /** Set KEY to VALUE as the most recently used entry of MAP, keeping at most LIMIT. */
 const remember = <K, V>(map: Map<K, V>, key: K, value: V, limit: number) => {
@@ -362,6 +385,44 @@ const layer = Layer.effect(
             })),
           })
 
+    // The archived tool definitions, by the ledger's hash of each, read from KV once.
+    let archiveCopy: Map<string, CacheTools.Archived> | undefined
+    const readArchive = Effect.suspend(() =>
+      archiveCopy
+        ? Effect.succeed(archiveCopy)
+        : KV.scanAll(kv, CacheTools.ARCHIVE_PREFIX, 200).pipe(
+            Effect.map((entries) => {
+              archiveCopy ??= new Map(
+                entries.flatMap((entry) => {
+                  const value = Option.getOrUndefined(decodeArchived(entry.value))
+                  return value ? [[entry.key.slice(CacheTools.ARCHIVE_PREFIX.length), value] as const] : []
+                }),
+              )
+              return archiveCopy
+            }),
+          ),
+    )
+
+    /** Archive the leading TOOLS a request sent, under the hash of each of its tool blocks (NORMALIZED). */
+    const archive = Effect.fnUntraced(function* (
+      normalized: CacheModel.Normalized,
+      tools: ReadonlyArray<ToolDefinition> | undefined,
+      time: number,
+    ) {
+      if (!tools?.length) return
+      const archived = yield* readArchive
+      for (const block of normalized.blocks) {
+        if (block.region !== "tools") continue
+        const name = CacheTools.blockName(block.path)
+        const definition = tools.find((tool) => tool.name === name)
+        const known = archived.get(block.own)
+        if (!definition || (known && time - known.time < ARCHIVE_REFRESH)) continue
+        const entry = { definition: known?.definition ?? definition, time }
+        archived.set(block.own, entry)
+        yield* kv.set(CacheTools.ARCHIVE_PREFIX + block.own, encodeArchived(entry))
+      }
+    })
+
     /** The entries of the namespace RECORD's last request went to. */
     const lastEntries = (record: CacheLedger.SessionRecord | undefined) =>
       record?.last ? readEntries(record.last.namespace) : Effect.succeed(undefined)
@@ -531,22 +592,25 @@ const layer = Layer.effect(
       })
 
     // A fork copies the parent's settled history under new message IDs (`<fork event message ID>_<seq>`). Its thinking
-    // blocks are the parent's, so their bindings, a refusal and the dropped markers carry over for the kept part.
+    // blocks are the parent's, so their bindings, a refusal and the dropped markers carry over for the kept part, as do
+    // the tool declarations up to the first change whose answer the fork left out.
     const onForked = (event: SessionEvent.Forked) =>
       Effect.gen(function* () {
         const parent = yield* readRecord(event.data.parentID)
         if (!parent) return
-        const parentRows = parent.dropped.length
+        const named = [
+          ...parent.dropped.map((block) => block.messageID),
+          ...(parent.tools?.base === undefined ? [] : [parent.tools.base]),
+          ...(parent.tools?.changes.map((change) => change.before) ?? []),
+        ] as SessionMessage.ID[]
+        const parentRows = named.length
           ? yield* db
               .select({ id: SessionMessageTable.id, seq: SessionMessageTable.seq })
               .from(SessionMessageTable)
               .where(
                 and(
                   eq(SessionMessageTable.session_id, event.data.parentID),
-                  inArray(
-                    SessionMessageTable.id,
-                    parent.dropped.map((block) => block.messageID),
-                  ),
+                  inArray(SessionMessageTable.id, [...new Set(named)]),
                 ),
               )
               .all()
@@ -574,12 +638,31 @@ const layer = Layer.effect(
           const id = candidates.get(block.messageID)
           return id && kept.has(id) ? [{ ...block, messageID: id }] : []
         })
+        const copied = (id: string) => {
+          const mapped = candidates.get(id as SessionMessage.ID)
+          return mapped && kept.has(mapped) ? mapped : undefined
+        }
+        const tools = parent.tools
+        const base = tools?.base === undefined ? undefined : copied(tools.base)
+        const anchors = tools?.changes.map((change) => copied(change.before)) ?? []
+        const reached = anchors.findIndex((id) => id === undefined)
+        const declared =
+          tools && (tools.base === undefined || base !== undefined)
+            ? {
+                ...tools,
+                base,
+                changes: tools.changes
+                  .slice(0, reached === -1 ? undefined : reached)
+                  .map((change, index) => ({ ...change, before: anchors[index]! })),
+              }
+            : undefined
         yield* updateRecord(event.data.sessionID, (record) =>
           Effect.sync(() => {
             record.thinking = { ...parent.thinking, ...record.thinking }
             if (parent.produced) record.produced = { ...parent.produced, ...record.produced }
             if (parent.refused && !record.refused) record.refused = parent.refused
             record.seen = Math.max(record.seen ?? 0, parent.seen ?? parent.last?.time ?? 0)
+            if (declared && !record.tools) record.tools = declared
             CacheLedger.markDropped(record, dropped)
           }),
         )
@@ -635,6 +718,14 @@ const layer = Layer.effect(
           after = page.next
         } while (after !== undefined)
       }
+      // Definitions no Session sent for a month: no thinking or cache record can still name them.
+      const now = yield* Clock.currentTimeMillis
+      const archived = yield* readArchive
+      for (const [key, entry] of [...archived]) {
+        if (now - entry.time < CacheLedger.RETAIN_THINKING) continue
+        archived.delete(key)
+        yield* kv.remove(CacheTools.ARCHIVE_PREFIX + key)
+      }
     })
     yield* Effect.sleep(SWEEP_DELAY).pipe(
       Effect.andThen(quietly("sweep", sweep).pipe(Effect.repeat(Schedule.spaced(SWEEP_INTERVAL)))),
@@ -662,6 +753,7 @@ const layer = Layer.effect(
         map.set(send.key, next)
         while (map.size > PENDING_PER_SESSION) map.delete(map.keys().next().value!)
         pendings.set(send.sessionID, map)
+        yield* archive(normalized, send.tools, request.time)
         if (!send.snapshot) return
         remember(
           excerpts,
@@ -836,8 +928,57 @@ const layer = Layer.effect(
       return result
     })
 
-    return Service.of({ sent, confirm, discard, predict, unknown, step, consent, consented, dropped, expiries })
+    const declarations: Interface["declarations"] = (sessionID) => readRecord(sessionID).pipe(Effect.map(storedOf))
+
+    const declare: Interface["declare"] = (input) =>
+      Effect.gen(function* () {
+        const next = carried(input.declarations)
+        // Most requests carry what the previous one did; only a change is written.
+        if (carried((yield* readRecord(input.sessionID))?.tools) === next) return
+        yield* updateRecord(input.sessionID, (record) =>
+          Effect.sync(() => {
+            if (carried(record.tools) !== next) record.tools = input.declarations as CacheLedger.SessionRecord["tools"]
+          }),
+        )
+      })
+
+    const archived: Interface["archived"] = readArchive.pipe(
+      Effect.map((entries) => new Map([...entries].map(([key, entry]) => [key, entry.definition]))),
+    )
+
+    return Service.of({
+      sent,
+      confirm,
+      discard,
+      predict,
+      unknown,
+      step,
+      consent,
+      consented,
+      dropped,
+      expiries,
+      declarations,
+      declare,
+      archived,
+    })
   }),
 )
+
+/**
+ * What RECORD knows of the tools a Session's requests carry: its declarations, or, from before they existed, the
+ * leading tools of its last request and the tool sets its thinking is bound to, most recent first.
+ */
+const storedOf = (record: CacheLedger.SessionRecord | undefined): CacheTools.Stored => {
+  if (!record) return {}
+  if (record.tools) return { declared: record.tools }
+  const last = (record.last?.blocks ?? []).flatMap((block) => {
+    const name = CacheTools.blockName(block.path)
+    return name === undefined ? [] : [{ name, key: block.own }]
+  })
+  // Bindings are rewritten as requests carry them, so the most recent come last.
+  const bound = [...Object.values(record.produced ?? {}).reverse(), ...Object.values(record.thinking).reverse()]
+  const thinking = [...new Set(bound.map((binding) => binding[1]))]
+  return { ...(last.length > 0 ? { last } : {}), ...(thinking.length > 0 ? { thinking } : {}) }
+}
 
 export const node = makeGlobalNode({ service: Service, layer, deps: [KV.node, Bus.node, Database.node] })

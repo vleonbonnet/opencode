@@ -224,6 +224,11 @@ export const models = {
     route.model({ id: MODEL_ID, options: { providerOptions: { thinking: { type: "enabled", budgetTokens: 4096 } } } }),
     "deep",
   ),
+  // The default model on a route that takes tool changes in place, as `supportsToolUpdates` configures it.
+  inline: resolvedModel(
+    route.model({ id: MODEL_ID, capabilities: { tools: { updates: ["add", "remove", "replace"] } } }),
+    "inline",
+  ),
 }
 const sessionModel = (session: SessionSchema.Info) =>
   session.model?.id === "claude-mythos-5-1"
@@ -234,7 +239,9 @@ const sessionModel = (session: SessionSchema.Info) =>
         ? models.chat
         : session.model?.variant === "deep"
           ? models.deep
-          : models.primary
+          : session.model?.variant === "inline"
+            ? models.inline
+            : models.primary
 const modelService = Layer.mock(SessionRunnerModel.Service)({
   select: (session) =>
     Effect.sync(() => {
@@ -264,8 +271,8 @@ const catalog = Layer.mock(Model.Service, {
   small: () => Effect.undefined,
 })
 
-/** The Session stack over PROVIDER's HTTP client. */
-export const stack = (provider: Provider) => {
+/** The Session stack over PROVIDER's HTTP client; on DATABASE, a file a later stack opens again, else in memory. */
+export const stack = (provider: Provider, options?: { readonly database?: string }) => {
   const executor = RequestExecutor.layer.pipe(Layer.provide(provider.layer))
   const client = LLMClient.layer.pipe(Layer.provide(executor))
   const permission = permissionLayer()
@@ -284,6 +291,7 @@ export const stack = (provider: Provider) => {
     Permission.node.replace(permission),
     PluginSupervisor.node.replace(Layer.empty),
     Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.void })),
+    ...(options?.database ? [Database.node.replace(Database.configured({ path: options.database }))] : []),
   ]
   const runner = AppNodeBuilder.build(SessionRunnerLLM.node, replacements)
   const execution = Layer.effect(
@@ -340,8 +348,8 @@ export const stack = (provider: Provider) => {
   )
 }
 
-/** A Session in /project on the primary model with the build agent. */
-export const createSession = Effect.fn("test.createSession")(function* (sessionID: Session.ID) {
+/** A Session in /project on the primary model, or its VARIANT, with the build agent. */
+export const createSession = Effect.fn("test.createSession")(function* (sessionID: Session.ID, variant?: string) {
   const agents = yield* Agent.Service
   yield* agents.transform((editor) =>
     editor.update(Agent.ID.make("build"), (agent) => {
@@ -369,7 +377,7 @@ export const createSession = Effect.fn("test.createSession")(function* (sessionI
       title: "cache",
       version: "test",
       agent: Agent.ID.make("build"),
-      model: { id: MODEL_ID, providerID: String(models.primary.ref.providerID) },
+      model: { id: MODEL_ID, providerID: String(models.primary.ref.providerID), ...(variant ? { variant } : {}) },
     })
     .onConflictDoNothing()
     .run()

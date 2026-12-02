@@ -129,13 +129,25 @@ function endpoint(raw: string) {
 
 type Draft = { value: unknown; region: Region; path: string; marker?: unknown; seed: string }
 
+const ownOf = (region: Region, text: string) => hash(region + "\u0000" + text)
+
+/**
+ * The hash the ledger gives TOOL, one entry of a request's wire `tools`, as the `own` of its block: what finds a tool
+ * definition the Session declared again.
+ */
+export const toolKey = (tool: unknown) => ownOf("tools", stable(stripMarkers(tool)))
+
+/** What thinking is bound to among tool sets: the wire `tools` of a request, in any order. */
+export const toolsBinding = (tools: ReadonlyArray<unknown>) =>
+  hash("tools:" + stable(tools.map((tool) => stable(stripMarkers(tool))).sort()))
+
 function chain(drafts: Draft[]) {
   const blocks: Block[] = []
   let previous = ""
   let total = 0
   for (const draft of drafts) {
     const text = stable(stripMarkers(draft.value))
-    const own = hash(draft.region + "\u0000" + text)
+    const own = ownOf(draft.region, text)
     previous = hash(previous + "\u0000" + draft.seed + "\u0000" + own)
     total += text.length
     const ttl = ttlOf(draft.marker)
@@ -179,6 +191,10 @@ const ANTHROPIC_NON_KEYED = new Set([
 const ANTHROPIC_MESSAGES_KEYED = new Set(["thinking", "tool_choice"])
 // Keyed request headers: they select features that change rendering.
 const ANTHROPIC_KEYED_HEADERS = ["anthropic-beta", "anthropic-version"]
+// Betas a request sends only for what it carries, which a prompt without that content renders the same with. Verified
+// for in-place tool changes on GitHub Copilot, the Grove gateway and the ProdSec gateway: the request that first sends
+// a tool change, and so first sends this beta, reads the whole prefix the request before it wrote.
+const ANTHROPIC_CONTENT_BETAS = new Set(["inline-tools-2026-09-15"])
 
 function anthropicSeeds(body: Record<string, unknown>, headers: Readonly<Record<string, string>>) {
   const global: Record<string, unknown> = {}
@@ -209,6 +225,7 @@ function anthropicSeeds(body: Record<string, unknown>, headers: Readonly<Record<
       global["header:" + name] = value
         .split(",")
         .map((item) => item.trim())
+        .filter((item) => !ANTHROPIC_CONTENT_BETAS.has(item))
         .sort()
   }
   return { global: hash(stable(global)), messages: hash(stable(messages)), fields: { ...global, ...messages } }
@@ -587,9 +604,7 @@ function thinkingOf(request: Captured, body: unknown): Thinking {
   if (!isRecord(body) || detect(request, body) !== "anthropic" || !Array.isArray(body.messages))
     return { signed: [], produced: undefined }
   const system = hash("system:" + stable(stripMarkers(contentBlocks(body.system))))
-  const tools = hash(
-    "tools:" + stable((Array.isArray(body.tools) ? body.tools : []).map((tool) => stable(stripMarkers(tool))).sort()),
-  )
+  const tools = toolsBinding(Array.isArray(body.tools) ? body.tools : [])
   const signed: SignedThinking[] = []
   let prefix = hash("messages:")
   // The reply is a new assistant message after the last one, unless it continues a trailing assistant message (a

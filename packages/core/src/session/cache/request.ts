@@ -3,7 +3,7 @@ export * as CacheRequest from "./request.js"
 // How the fork shapes a model request beyond upstream's: the one-hour prompt cache of a root Session's Claude turns,
 // and the summarized display of Claude's adaptive thinking.
 
-import type { CachePolicyObject, LanguageModel, LLMRequest } from "@opencode/ai/effect"
+import type { CachePolicyObject, LanguageModel, LLMRequest, ToolDefinition } from "@opencode/ai/effect"
 import { AnthropicMessages, BedrockConverse } from "@opencode/ai/protocols"
 import { BedrockCache } from "@opencode/ai/protocols/utils/bedrock-cache"
 import { claudeVersion } from "@opencode/ai/protocols/utils/claude-model"
@@ -140,6 +140,7 @@ export const wire = (input: {
                   ref: input.model.ref,
                   key: input.input.cacheKey,
                   snapshot: input.kind === "primary",
+                  tools: input.request.tools.filter((tool): tool is ToolDefinition => tool.type === "tool"),
                   ...(input.input.thinkingMode !== undefined && CacheModel.checksThinking(input.model.model)
                     ? { mode: input.input.thinkingMode }
                     : {}),
