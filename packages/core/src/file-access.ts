@@ -16,6 +16,8 @@ import { AbsolutePath } from "./schema.js"
 import type { SessionErrors } from "./session/error.js"
 import type { Tool } from "./tool.js"
 
+import { MsysRoot } from "@opencode/util/msys-root"
+
 export const Kind = Schema.Literals(["file", "directory"])
 export type Kind = typeof Kind.Type
 
@@ -105,7 +107,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Fi
 
 /** Expand a leading ~ and normalize Windows shell paths before lexical resolution. */
 export const resolvePath = (directory: string, input: string, home = Global.Path.home) => {
-  const normalized = FSUtil.windowsPath(input)
+  const normalized = FSUtil.windowsPath(MsysRoot.map(input))
   return path.resolve(
     directory,
     normalized === "~"

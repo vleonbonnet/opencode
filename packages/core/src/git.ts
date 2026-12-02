@@ -13,6 +13,8 @@ import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { VcsPatch } from "./vcs/patch.js"
 import { gitExecutable } from "./util/git-executable.js"
 
+import { MsysRoot } from "@opencode/util/msys-root"
+
 export class Repository extends Schema.Class<Repository>("Git.Repository")({
   worktree: AbsolutePath,
   gitDirectory: AbsolutePath,
@@ -1580,7 +1582,7 @@ function uniqueSuffix() {
 function resolvePath(cwd: string, value: string) {
   const trimmed = value.replace(/[\r\n]+$/, "")
   if (!trimmed) return cwd
-  const normalized = FSUtil.windowsPath(trimmed)
+  const normalized = FSUtil.windowsPath(MsysRoot.map(trimmed))
   if (path.isAbsolute(normalized)) return FSUtil.throughDrive(path.normalize(normalized), cwd)
   return path.resolve(cwd, normalized)
 }

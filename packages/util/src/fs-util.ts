@@ -8,6 +8,8 @@ import { makeGlobalNode } from "./effect/app-node.js"
 import { filesystem } from "./effect/app-node-platform.js"
 import { sameDirectory } from "./path.js"
 
+import { MsysRoot } from "./msys-root.js"
+
 export namespace FSUtil {
   export class FileSystemError extends Schema.TaggedError<FileSystemError>()("FileSystemError", {
     method: Schema.String,
@@ -80,7 +82,7 @@ export namespace FSUtil {
       })
 
       const resolve = Effect.fnUntraced(function* (input: string) {
-        const resolved = path.resolve(windowsPath(input))
+        const resolved = path.resolve(windowsPath(MsysRoot.map(input)))
         // Sandboxes deny reads outside granted paths; canonicalize what we can see.
         return yield* fs.realPath(resolved).pipe(
           Effect.map((real) =>
@@ -229,7 +231,7 @@ export namespace FSUtil {
 
   export function normalizePath(p: string): string {
     if (process.platform !== "win32") return p
-    const resolved = path.resolve(windowsPath(p))
+    const resolved = path.resolve(windowsPath(MsysRoot.map(p)))
     try {
       return realpathSync.native(resolved)
     } catch {
@@ -238,7 +240,7 @@ export namespace FSUtil {
   }
 
   export function resolve(p: string): string {
-    const resolved = path.resolve(windowsPath(p))
+    const resolved = path.resolve(windowsPath(MsysRoot.map(p)))
     try {
       return normalizePath(realpathSync(resolved))
     } catch (e: any) {
