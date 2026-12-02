@@ -613,6 +613,11 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     publish: (event: LLMEvent): Effect.Effect<void> => publish(event),
     progress,
     toolExecution,
+    // Fork: a call a later drain settles (SessionPendingInteraction): this Step publishes nothing for it.
+    hold: (id: string) => {
+      const tool = tools.get(id)
+      if (tool) tool.settled = true
+    },
     flush,
     failAssistant,
     failTool,

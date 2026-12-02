@@ -27,6 +27,8 @@ import { SessionRunnerModel } from "./model.js"
 import { createLLMEventPublisher } from "./publish-llm-event.js"
 import { SessionRunnerRetry } from "./retry.js"
 
+import { SessionPendingInteraction } from "./pending-interaction.js"
+
 export type Outcome = Data.TaggedEnum<{
   Completed: { readonly needsContinuation: boolean }
   Retry: {
@@ -199,7 +201,9 @@ export const make = Effect.gen(function* () {
         if (!streamInterrupted && Exit.isFailure(joined)) yield* stopTools
         // Read each tool's exit once all have ended, so what they raised while stopping (a decline, a defect) counts.
         const exits = Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
-        const tools = classifyToolExits(exits, toolRuns, Exit.hasInterrupts(joined))
+        // Fork: a question OpenCode itself stopped stays pending, for the Session's next drain to ask again.
+        const held = SessionPendingInteraction.hold(publisher, toolRuns, exits, input)
+        const tools = classifyToolExits(exits, toolRuns, Exit.hasInterrupts(joined), held)
         // A server handing its process daemon over leaves the step as a crash would: unsettled calls and no step end.
         // The next server settles them when the Session resumes, and takes over the shell commands still running for
         // them. Any other interrupt settles the calls here.
@@ -279,7 +283,7 @@ export const make = Effect.gen(function* () {
           yield* publisher.failTool(decline.call.id, {
             type: "aborted",
             message: input.isLocationClosed()
-              ? "Interaction cancelled because the location shut down"
+              ? SessionPendingInteraction.UNANSWERED_PERMISSION
               : decline.reason._tag === "QuestionTool.CancelledError"
                 ? decline.reason.message
                 : "The user declined this tool call",
@@ -368,9 +372,10 @@ const classifyToolExits = (
   runs: ReadonlyArray<{ readonly call: ToolCall }>,
   // The step was interrupted while it waited for its tools.
   interruptedWhileWaiting: boolean,
+  held: ReadonlySet<string> = new Set(),
 ) => {
   const declines = exits.flatMap((exit, index) =>
-    Exit.isFailure(exit)
+    Exit.isFailure(exit) && !held.has(runs[index].call.id)
       ? exit.cause.reasons.flatMap((reason) =>
           Cause.isFailReason(reason) ? [{ call: runs[index].call, reason: reason.error }] : [],
         )

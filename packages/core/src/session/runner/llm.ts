@@ -44,6 +44,7 @@ import { CacheGate } from "../cache/gate.js"
 import { CacheLedger } from "../cache/ledger.js"
 import { CacheModel } from "../cache/model.js"
 import { SessionCache } from "../cache/service.js"
+import { SessionPendingInteraction } from "./pending-interaction.js"
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
@@ -69,6 +70,7 @@ const layer = Layer.effect(
     const steps = yield* SessionStep.make
     const cwd = yield* SessionCwd.make
     const gate = yield* CacheGate.make
+    const pendingInteractions = yield* SessionPendingInteraction.make
     // The Step attempts, where a thinking block the provider refused fails as stale thinking.
     const gated = { attempt: CacheGate.refusing(steps.attempt) }
     const pty = yield* PersistentPty.Service
@@ -90,6 +92,8 @@ const layer = Layer.effect(
       }
       yield* plugins.awaitActivation
       yield* settleStaleCompactions(sessionID)
+      // Fork: questions OpenCode stopped before the user answered are asked again before stale calls are failed.
+      if (yield* pendingInteractions.ask(input)) return DrainResult.Reloaded({ at })
       yield* settleStaleToolCalls(sessionID)
 
       const advanceToStep = Effect.fn("SessionRunner.advanceToStep")(() =>

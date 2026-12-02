@@ -8,6 +8,7 @@ import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Permission } from "@opencode/core/permission"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -17,15 +18,17 @@ import { SessionMessage } from "@opencode/core/session/message"
 import type { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { SessionPendingInteraction } from "@opencode/core/session/runner/pending-interaction"
 import { SessionStep } from "@opencode/core/session/runner/step"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
+import { QuestionTool } from "@opencode/core/tool/plugin/question"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { eq } from "drizzle-orm"
-import { Effect, Layer } from "effect"
+import { Effect, Exit, Layer } from "effect"
 import { tempGlobalLayer } from "../fixture/global"
 import { testEffect } from "../lib/effect"
 
@@ -41,8 +44,11 @@ const it = testEffect(
   ),
 )
 
-/** Runs one step whose only tool call ends with `executeTool`, returning the error the call was failed with. */
-const failedToolCall = (executeTool: SessionModelRequest.Prepared["executeTool"]) =>
+/** Runs one step whose only tool call, to NAME, ends with `executeTool`; returns how the step ended and the call. */
+const oneToolCall = (
+  executeTool: SessionModelRequest.Prepared["executeTool"],
+  options: { readonly name?: string; readonly locationClosed?: boolean } = {},
+) =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     const llm = yield* TestLLM.Test
@@ -74,11 +80,14 @@ const failedToolCall = (executeTool: SessionModelRequest.Prepared["executeTool"]
       },
     )
     yield* llm.push(
-      TestLLM.complete({ reason: "tool-calls" }, LLMEvent.toolCall({ id: "call-test", name: "test", input: {} })),
+      TestLLM.complete(
+        { reason: "tool-calls" },
+        LLMEvent.toolCall({ id: "call-test", name: options.name ?? "test", input: {} }),
+      ),
     )
-    yield* steps
+    const exit = yield* steps
       .attempt({
-        isLocationClosed: () => false,
+        isLocationClosed: () => options.locationClosed === true,
         sessionID,
         assistantMessageID,
         agent: Agent.defaultID,
@@ -98,7 +107,13 @@ const failedToolCall = (executeTool: SessionModelRequest.Prepared["executeTool"]
       db,
       yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
     )
-    const tool = stored && "content" in stored.data ? stored.data.content[0] : undefined
+    return { exit, data: stored?.data, tool: stored && "content" in stored.data ? stored.data.content[0] : undefined }
+  })
+
+/** Runs one step whose only tool call ends with `executeTool`, returning the error the call was failed with. */
+const failedToolCall = (executeTool: SessionModelRequest.Prepared["executeTool"]) =>
+  Effect.gen(function* () {
+    const { tool } = yield* oneToolCall(executeTool)
     expect(tool).toMatchObject({ type: "tool", state: { status: "error" } })
     return tool?.type === "tool" && tool.state.status === "error" ? tool.state.error : undefined
   })
@@ -136,5 +151,48 @@ it.effect("keeps the error of a tool that reports bounding it itself", () =>
       Effect.fail(new Tool.Error({ message: oversized, metadata: { truncated: true, outputPath: "/saved" } })),
     )
     expect(error?.message).toBe(oversized)
+  }),
+)
+
+// A Location closes (a server restart or a reload) with every form and permission request still open.
+it.effect("leaves a question its Location's close cancelled pending, and ends the step", () =>
+  Effect.gen(function* () {
+    const { exit, data, tool } = yield* oneToolCall(() => Effect.fail(new QuestionTool.CancelledError()), {
+      name: QuestionTool.name,
+      locationClosed: true,
+    })
+    expect(exit).toEqual(Exit.succeed(SessionStep.Outcome.Completed({ needsContinuation: true })))
+    expect(data).toMatchObject({ finish: "tool-calls" })
+    expect(data).not.toHaveProperty("error")
+    expect(tool).toMatchObject({ type: "tool", id: "call-test", state: { status: "running" } })
+  }),
+)
+
+it.effect("tells the model to call again when its Location closed before a permission request was answered", () =>
+  Effect.gen(function* () {
+    const { exit, tool } = yield* oneToolCall(() => Effect.fail(new Permission.DeclinedError()), {
+      locationClosed: true,
+    })
+    expect(exit).toEqual(Exit.succeed(SessionStep.Outcome.Completed({ needsContinuation: true })))
+    expect(tool).toMatchObject({
+      type: "tool",
+      state: {
+        status: "error",
+        error: { type: "aborted", message: SessionPendingInteraction.UNANSWERED_PERMISSION },
+      },
+    })
+  }),
+)
+
+it.effect("settles a question the user dismissed while the Location stays open", () =>
+  Effect.gen(function* () {
+    const { exit, tool } = yield* oneToolCall(() => Effect.fail(new QuestionTool.CancelledError()), {
+      name: QuestionTool.name,
+    })
+    expect(Exit.hasInterrupts(exit)).toBe(true)
+    expect(tool).toMatchObject({
+      type: "tool",
+      state: { status: "error", error: { type: "aborted", message: "The user dismissed this question" } },
+    })
   }),
 )

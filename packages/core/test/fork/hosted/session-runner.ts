@@ -1,14 +1,19 @@
 import { describe, expect } from "bun:test"
 import { LLMEvent, type LLMRequest } from "@opencode/ai/effect"
 import { TestLLM } from "@opencode/ai/testing"
-import { Cause, Effect, Exit, Fiber, Schema } from "effect"
+import { Cause, Effect, Exit, Fiber, Option, Schema, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import type { Bus } from "@opencode/core/bus"
+import { Form } from "@opencode/core/form"
+import { ID } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginPromise } from "@opencode/core/plugin/promise"
+import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
+import { SessionMessage } from "@opencode/core/session/message"
+import { SessionRunner } from "@opencode/core/session/runner/index"
 import { Tool } from "@opencode/core/tool"
 import { QuestionTool } from "@opencode/core/tool/plugin/question"
 import { QuestionBody } from "@opencode/core/tool/plugin/question-body"
@@ -330,5 +335,160 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
         ]),
       )
       expect(asked).not.toHaveProperty("content.0.progress")
+    })
+
+    // What the question tool shows, and what reaches the model once the user picks "a.ts".
+    const questions = [
+      { question: "Which file?", header: "File", options: [{ label: "a.ts", description: "The first" }] },
+    ]
+    const answered = QuestionTool.toModelContent(questions, [["a.ts"]])
+
+    /** The next question form shown for the Session, once it is. */
+    const nextForm = (s: Scenario) =>
+      s.bus.subscribe(Form.Event.Created).pipe(
+        Stream.filter((event) => event.data.form.sessionID === sessionID),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+        Effect.map((event) => event.data.form),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+
+    /** The assistant message that made the question call. */
+    const askingMessage = (s: Scenario) =>
+      s.context.pipe(
+        Effect.map(
+          (context) =>
+            (context as ReadonlyArray<SessionMessage.Info>).find(
+              (message) =>
+                message.type === "assistant" &&
+                message.content.some((part) => part.type === "tool" && part.id === "call-question"),
+            )?.id,
+        ),
+      )
+
+    /** Answer the question again after OpenCode stopped, and check the answer completes the call the model made. */
+    const answerAgain = (s: Scenario, drain: Effect.Effect<unknown, unknown, unknown>) =>
+      Effect.gen(function* () {
+        const forms = yield* Form.Service
+        const asked = yield* nextForm(s)
+        const resumed = yield* drain.pipe(Effect.forkChild)
+        const form = yield* Fiber.join(asked)
+        expect(form).toMatchObject({
+          title: "Questions",
+          metadata: { kind: "question", tool: { messageID: yield* askingMessage(s), id: "call-question" } },
+          fields: [{ key: "q0", description: "Which file?" }],
+        })
+        yield* s.llm.push(TestLLM.text("Using a.ts", "text-after"))
+        yield* forms.reply({ id: form.id, answer: { q0: "a.ts" } })
+        yield* Fiber.join(resumed)
+        const messageID = yield* askingMessage(s)
+        expect((yield* s.context).find((message) => (message as SessionMessage.Info).id === messageID)).toMatchObject(
+          Expected.assistant({}, [
+            Expected.completedTool({ id: "call-question" }, { content: [Expected.text(answered)] }),
+          ]),
+        )
+        expect(s.requests.at(-1)?.messages.at(-1)).toMatchObject({
+          role: "tool",
+          content: [{ type: "tool-result", id: "call-question", result: { type: "text", value: answered } }],
+        })
+      })
+
+    scenario("asks a question again after a shutdown stopped it, and the answer completes the call", function* (s) {
+      yield* registerToolPlugin(QuestionTool.Plugin).pipe(
+        Effect.provide(permissionLayer({ assert: () => Effect.void })),
+      )
+      const runner = yield* SessionRunner.Service
+      yield* s.admit("Ask me")
+      yield* s.llm.push(TestLLM.toolCall("call-question", "question", { questions }))
+      const asked = yield* nextForm(s)
+      const run = yield* runner
+        .drain({ sessionID, at: { _tag: "Fresh", forced: true }, interruption: () => "shutdown" })
+        .pipe(Effect.forkChild)
+      yield* Fiber.join(asked)
+      yield* Fiber.interrupt(run)
+
+      // The shutdown fails the Step, but the question stays pending instead of failing as interrupted.
+      expect((yield* s.context).slice(0, 2)).toMatchObject([
+        Expected.user("Ask me"),
+        Expected.assistant({ error: { type: "aborted", message: "Step interrupted" } }, [
+          { type: "tool", id: "call-question", state: { status: "running" } },
+        ]),
+      ])
+      expect(s.requests).toHaveLength(1)
+
+      yield* answerAgain(s, runner.drain({ sessionID, at: { _tag: "Fresh", forced: true } }))
+      expect(s.requests).toHaveLength(2)
+    })
+
+    scenario("asks a question again after the server died while it waited for the answer", function* (s) {
+      yield* registerToolPlugin(QuestionTool.Plugin).pipe(
+        Effect.provide(permissionLayer({ assert: () => Effect.void })),
+      )
+      yield* s.llm.push(TestLLM.text("Hello", "text-before"))
+      yield* s.runPrompt("Ask me")
+      // What a server that died while the question waited leaves: the call running, and the Step never ended.
+      const assistantMessageID = SessionMessage.ID.create()
+      yield* s.bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID,
+        agent: Agent.ID.make("build"),
+        model: { id: ID.make("fake-model"), providerID: Provider.ID.make("fake") },
+        started: 0,
+      })
+      yield* s.bus.publish(SessionEvent.Tool.Input.Started, {
+        sessionID,
+        assistantMessageID,
+        id: "call-question",
+        name: "question",
+      })
+      yield* s.bus.publish(SessionEvent.Tool.Input.Ended, {
+        sessionID,
+        assistantMessageID,
+        id: "call-question",
+        text: JSON.stringify({ questions }),
+      })
+      yield* s.bus.publish(SessionEvent.Tool.Called, {
+        sessionID,
+        assistantMessageID,
+        id: "call-question",
+        input: { questions },
+        executed: false,
+      })
+
+      yield* answerAgain(s, s.resume)
+      expect(s.requests).toHaveLength(2)
+    })
+
+    scenario("ends the turn when the user dismisses a question asked again", function* (s) {
+      yield* registerToolPlugin(QuestionTool.Plugin).pipe(
+        Effect.provide(permissionLayer({ assert: () => Effect.void })),
+      )
+      const forms = yield* Form.Service
+      const runner = yield* SessionRunner.Service
+      yield* s.admit("Ask me")
+      yield* s.llm.push(TestLLM.toolCall("call-question", "question", { questions }))
+      const first = yield* nextForm(s)
+      const run = yield* runner
+        .drain({ sessionID, at: { _tag: "Fresh", forced: true }, interruption: () => "shutdown" })
+        .pipe(Effect.forkChild)
+      yield* Fiber.join(first)
+      yield* Fiber.interrupt(run)
+
+      const again = yield* nextForm(s)
+      const resumed = yield* s.resume.pipe(Effect.exit, Effect.forkChild)
+      yield* forms.cancel((yield* Fiber.join(again)).id)
+      const exit = yield* Fiber.join(resumed)
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+      expect(s.declineReports).toEqual([sessionID])
+      expect(s.requests).toHaveLength(1)
+      expect((yield* s.context).slice(0, 2)).toMatchObject([
+        Expected.user("Ask me"),
+        Expected.assistant({}, [
+          Expected.failedTool(
+            { id: "call-question" },
+            { error: { type: "aborted", message: "The user dismissed this question" } },
+          ),
+        ]),
+      ])
     })
   })
