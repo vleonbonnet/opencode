@@ -698,4 +698,61 @@ describe("stale thinking consent", () => {
       expect(Exit.isSuccess(yield* Fiber.join(running))).toBe(true)
     }),
   )
+
+  it.effect("a turn the server resumes after a restart drops stale thinking instead of asking", () =>
+    Effect.gen(function* () {
+      const sessionID = Session.ID.make("ses_consent_restart")
+      yield* createSession(sessionID)
+      const bus = yield* Bus.Service
+      const session = yield* Session.Service
+      const preflight = yield* SessionPreflight.Service
+      const change = yield* systemChange(sessionID)
+      const dropped = yield* collectDropped
+      const start = provider.requests.length
+
+      provider.reply(turn({ thinking: { text: "reasoning one", signature: "sig-1" }, text: "answer one" }))
+      yield* run(sessionID, "first", ask)
+      yield* confirmed(sessionID, 1)
+      provider.reply(turn({ thinking: { text: "reasoning two", signature: "sig-2" }, text: "answer two" }))
+      yield* run(sessionID, "second", ask)
+      yield* confirmed(sessionID, 2)
+
+      // The upgrade that restarted the server changed the system prompt, so both blocks are stale. The user's prompt
+      // asked first, but nobody is there to ask: the resumed turn drops them as if the user had accepted.
+      change.changed = true
+      yield* bus.publish(SessionEvent.Synthetic, {
+        sessionID,
+        text: "The server restarted while you were working. Continue from where you left off without repeating completed work.",
+        description: "Continuing after restart",
+        metadata: { notice: "restart" },
+      })
+      provider.reply(turn({ thinking: { text: "reasoning three", signature: "sig-3" }, text: "answer three" }))
+      const exit = yield* session.resume(sessionID).pipe(Effect.exit)
+      expect(failureOf(exit)).toBeUndefined()
+      expect(provider.requests.length).toBe(start + 3)
+      const resumed = provider.requests[start + 2]
+      expect(behavior(resumed)).toBe("drop_block")
+      expect(signatures(resumed)).toEqual([])
+
+      // The ledger records what the resume dropped, as for a consented turn, so the transcript shows it.
+      const [first, second] = yield* assistantIDs(sessionID)
+      const expected = [
+        { messageID: first, ordinal: 0, reason: CacheLedger.DROPPED_WITH_CONSENT, asText: false },
+        { messageID: second, ordinal: 0, reason: CacheLedger.DROPPED_WITH_CONSENT, asText: false },
+      ]
+      expect((yield* preflight.thinking(sessionID)).map(({ time: _time, ...marker }) => marker)).toEqual(expected)
+      yield* eventually(
+        Effect.sync(() => (dropped.length > 0 ? dropped : undefined)),
+        "the dropped event",
+      )
+      expect(dropped).toEqual([{ sessionID, blocks: expected }])
+      yield* confirmed(sessionID, 3)
+
+      // The user's next prompt that asks first is refused again on thinking that turns stale.
+      change.changed = false
+      const refused = yield* run(sessionID, "fourth", ask)
+      expect(failureOf(refused)?.type).toBe("thinking.stale")
+      expect(provider.requests.length).toBe(start + 3)
+    }),
+  )
 })

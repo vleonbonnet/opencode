@@ -208,12 +208,16 @@ export const locate = (messages: ReadonlyArray<SessionMessage.Info>) => {
  * How a Step treats thinking that no longer matches, from the newest user message's `thinkingLoss` (any other value
  * counts as absent). Consent covers only the first Step answering that message: it was given for what a preflight
  * showed, so a later Step that finds new stale thinking asks again.
+ *
+ * A turn the server resumes after a restart (SessionRestart's notice, `metadata.notice` "restart") has nobody to ask,
+ * so its first Step accepts the loss whatever the user message asked for: refusing it would only fail the resume.
  */
 export const thinkingMode = (messages: ReadonlyArray<SessionMessage.Info>, step: number): CacheLedger.Mode => {
   let answered = false
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
     if (message.type === "assistant") answered = true
+    if (message.type === "synthetic" && message.metadata?.notice === "restart" && !answered) return "accept"
     if (message.type !== "user") continue
     const value = message.metadata?.[THINKING_LOSS]
     if (value === "accept") return step === 1 && !answered ? "accept" : "ask"
