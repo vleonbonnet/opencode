@@ -402,6 +402,22 @@ export const divergenceUnit = (diff: Divergence): PublicDivergence => ({
   ...(diff.previousExcerpt === undefined ? {} : { previousExcerpt: diff.previousExcerpt }),
 })
 
+/**
+ * Where NORMALIZED stops extending RECORD's last request, as the units of both, without their text; undefined when it
+ * extends that request whole, as a next turn does. A log can then tell where a prompt changed without holding it.
+ */
+export const divergenceFrom = (record: SessionRecord | undefined, normalized: CacheModel.Normalized) => {
+  const diff = record?.last ? divergence(normalized, record.last, undefined) : undefined
+  if (!diff) return
+  return {
+    unit: diff.path,
+    index: diff.index,
+    ...(diff.previousPath === undefined ? {} : { previousUnit: diff.previousPath }),
+    previousUnits: record!.last!.blocks.length,
+    previousTime: record!.last!.time,
+  }
+}
+
 /** Predict cache reuse for REQUEST, which a Session with RECORD is about to send to the model REF. */
 export function predict(input: {
   readonly record: SessionRecord | undefined

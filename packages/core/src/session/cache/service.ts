@@ -542,6 +542,13 @@ const layer = Layer.effect(
       if (blocks.length === 0) return
       const added = yield* updateRecord(sessionID, (record) => Effect.succeed(CacheLedger.markDropped(record, blocks)))
       yield* publishDropped(sessionID, added)
+      yield* Effect.logWarning("stale thinking dropped by the provider", {
+        sessionID,
+        dropped: blocks.length,
+        reasons: [...new Set(lost.map((item) => item.reason))],
+        // Where the provider reported each block, when it reported them; the ledger's prediction otherwise.
+        ...(dropped?.length ? { units: dropped.map((drop) => drop.path) } : {}),
+      })
     })
 
     const quietly = <A>(name: string, effect: Effect.Effect<A>) =>
@@ -761,6 +768,17 @@ const layer = Layer.effect(
           new Map(normalized.blocks.map((block) => [block.own, block.excerpt])),
           EXCERPT_SESSIONS,
         )
+        // A turn extends its previous request; one that changes it inside reads less cache than that request wrote.
+        const diverged = CacheLedger.divergenceFrom(record, normalized)
+        if (diverged)
+          yield* Effect.logInfo("prompt diverges from the session's previous request", {
+            sessionID: send.sessionID,
+            unit: diverged.unit,
+            index: diverged.index,
+            ...(diverged.previousUnit === undefined ? {} : { previousUnit: diverged.previousUnit }),
+            previousUnits: diverged.previousUnits,
+            sincePreviousMs: Math.max(0, Math.round(request.time - diverged.previousTime)),
+          })
       })
 
     const confirm: Interface["confirm"] = (input) =>
@@ -888,6 +906,9 @@ const layer = Layer.effect(
           sessionID: input.sessionID,
           stale: stale.blocks.length,
           converted: converted.length,
+          reason: stale.reason,
+          // The first unit where this request no longer matches the previous one, which made the blocks stale.
+          ...(stale.path ? { unit: stale.path } : {}),
         })
         return { type: "converted", dropped: result.all } as const
       })
