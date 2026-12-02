@@ -24854,6 +24854,9 @@
           "supportsSystemUpdates": {
             "type": "boolean"
           },
+          "supportsToolUpdates": {
+            "type": "boolean"
+          },
           "mediaInput": {
             "$ref": "#/components/schemas/Model.MediaInput"
           }
@@ -26230,6 +26233,9 @@
           },
           "cacheFormat": {
             "$ref": "#/components/schemas/Model.CacheFormat"
+          },
+          "supportsToolUpdates": {
+            "type": "boolean"
           },
           "mediaInput": {
             "$ref": "#/components/schemas/Model.MediaInput"

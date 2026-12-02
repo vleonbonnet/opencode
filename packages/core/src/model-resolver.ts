@@ -316,6 +316,7 @@ const CAPABILITY_KEYS = [
   "supportsPromptCacheKey",
   "streamUsage",
   "supportsEffortUpdates",
+  "supportsToolUpdates",
   "supportsSystemUpdates",
 ] as const
 
@@ -327,6 +328,9 @@ const capabilities = (base: LanguageModel["capabilities"], compatibility: Compat
   ...("streamUsage" in compatibility ? { streamUsage: compatibility.streamUsage } : {}),
   ...("supportsEffortUpdates" in compatibility
     ? { reasoning: { ...base?.reasoning, updates: compatibility.supportsEffortUpdates } }
+    : {}),
+  ...("supportsToolUpdates" in compatibility
+    ? { tools: { ...base?.tools, updates: compatibility.supportsToolUpdates ? TOOL_UPDATES : [] } }
     : {}),
   ...("supportsSystemUpdates" in compatibility ? { systemUpdates: compatibility.supportsSystemUpdates } : {}),
 })
@@ -707,3 +711,6 @@ export const node = makeLocationNode({
   layer,
   deps: [Provider.node, Model.node, Integration.node, Npm.node, AISDK.node],
 })
+
+// Fork: what `supportsToolUpdates` turns on, as Anthropic Messages sends every kind of tool change in place.
+const TOOL_UPDATES = ["add", "remove", "replace"] as const

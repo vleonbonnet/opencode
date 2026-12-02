@@ -46,6 +46,11 @@ export const Compatibility = Schema.Struct({
   supportsEffortUpdates: Schema.Boolean.pipe(optional),
   /** Anthropic Messages: accepts system messages mid-conversation. Overrides model-ID detection. */
   supportsSystemUpdates: Schema.Boolean.pipe(optional),
+  /**
+   * Anthropic Messages: takes tool changes mid-conversation (adding, removing and redefining a tool) without changing
+   * the leading tool list, so a changed tool keeps the prompt cache and signed thinking. Unset: they fold into the tools.
+   */
+  supportsToolUpdates: Schema.Boolean.pipe(optional),
   /** System One: where the decision host reads media. Unset keeps the route default. */
   mediaInput: MediaInput.pipe(optional),
 }).annotate({ identifier: "Model.Compatibility" })

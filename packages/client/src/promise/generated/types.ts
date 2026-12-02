@@ -815,6 +815,7 @@ export type ModelCompatibility = {
   supportsThinkingBlockBinding?: boolean
   supportsEffortUpdates?: boolean
   supportsSystemUpdates?: boolean
+  supportsToolUpdates?: boolean
   mediaInput?: ModelMediaInput
 }
 
@@ -827,6 +828,7 @@ export type ProviderCompatibility = {
   supportsPromptCacheKey?: boolean
   streamUsage?: boolean
   cacheFormat?: ModelCacheFormat
+  supportsToolUpdates?: boolean
   mediaInput?: ModelMediaInput
 }
 

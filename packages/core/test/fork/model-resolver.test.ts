@@ -3,6 +3,8 @@ import { Effect } from "effect"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { ModelResolver } from "@opencode/core/model-resolver"
+import { Compatibility, ID, Info } from "@opencode/core/model"
+import { Provider } from "@opencode/core/provider"
 import { it } from "../lib/effect"
 
 describe("ModelResolver", () => {
@@ -49,6 +51,23 @@ describe("ModelResolver", () => {
       )
       // Google ADC or an AWS profile found in the environment: whatever the provider finds itself.
       expect(identity(none)).toBeUndefined()
+    }),
+  )
+
+  it.effect("gives the AI model in-place tool changes where the configuration says the route takes them", () =>
+    Effect.gen(function* () {
+      const updates = (compatibility?: Compatibility) =>
+        ModelResolver.fromCatalogModel(
+          Info.make({
+            ...Info.default(Provider.ID.make("gateway"), ID.make("claude-opus-5-5")),
+            package: "@opencode/ai/providers/anthropic",
+            settings: { baseURL: "https://gateway.test/v1", apiKey: "key" },
+            ...(compatibility ? { compatibility } : {}),
+          }),
+        ).pipe(Effect.map((resolved) => resolved.capabilities?.tools?.updates))
+      expect(yield* updates({ supportsToolUpdates: true })).toEqual(["add", "remove", "replace"])
+      expect(yield* updates({ supportsToolUpdates: false })).toEqual([])
+      expect(yield* updates()).toBeUndefined()
     }),
   )
 })
