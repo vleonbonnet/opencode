@@ -1,8 +1,8 @@
-import { expect, story } from "../../../stories/playwright/story"
+import { expect, test } from "../../../lab/playwright/test"
 
-// Fork: an answered question's Markdown body, from packages/session-ui/src/tools/question-answer-body.stories.tsx.
+// Fork: an answered question's Markdown body, from packages/session-ui/src/tools/question-answer-body.lab.tsx.
 
-story("an answered question shows its Markdown body above the question", async ({ mount }) => {
+test("an answered question shows its Markdown body above the question", async ({ mount }) => {
   const root = await mount("question-answer-body--answered")
   const items = root.locator('[data-component="question-answers"] [data-slot="question-answer-item"]')
 

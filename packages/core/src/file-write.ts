@@ -95,15 +95,24 @@ const layer = Layer.effect(
 
     const write = Effect.fn("FileWrite.write")(function* (input: WriteInput, context: FileAccess.Invocation) {
       const resolved = yield* target(input.path, context)
-      const current = yield* FileMutation.readOptionalText(resolved.environment.files, resolved.absolute)
-      const status = current ? "modified" : "added"
-      const content = Bom.split(input.content).text
-      yield* authorize(resolved, context, fileDiff(resolved.resource, current?.text ?? "", content, status))
-      const written: Written = yield* commit(resolved, input.content)
-      return {
-        ...written,
-        diff: fileDiff(resolved.resource, current?.text ?? "", written.formatted ?? content, status),
-      } satisfies WholeWritten
+      return yield* Effect.gen(function* () {
+        const current = yield* FileMutation.readOptionalText(resolved.environment.files, resolved.absolute)
+        yield* authorize(
+          resolved,
+          context,
+          fileDiff(resolved.resource, current?.text ?? "", Bom.split(input.content).text, current ? "modified" : "added"),
+        )
+        const written: Written = yield* commit(resolved, input.content)
+        return {
+          ...written,
+          diff: fileDiff(
+            resolved.resource,
+            current?.text ?? "",
+            written.formatted ?? Bom.split(input.content).text,
+            current ? "modified" : "added",
+          ),
+        } satisfies WholeWritten
+      }).pipe(fileMutation.withLock([resolved]))
     })
 
     return Service.of({ target, authorize, commit, write })

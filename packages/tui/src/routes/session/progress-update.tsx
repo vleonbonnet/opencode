@@ -12,6 +12,7 @@ import { TextPart } from "./message-parts"
 export function ProgressUpdatePart(props: {
   last: boolean
   part: SessionMessageAssistantReasoning
+  partID: string
   message: SessionMessageAssistant
 }) {
   const theme = useTheme()
@@ -22,7 +23,12 @@ export function ProgressUpdatePart(props: {
         <box paddingLeft={3}>
           <text fg={theme.text.muted}>{PROGRESS_UPDATE_LABEL}</text>
         </box>
-        <TextPart part={{ type: "text", text: text() }} message={props.message} last={props.last} />
+        <TextPart
+          part={{ type: "text", text: text() }}
+          partID={props.partID}
+          message={props.message}
+          last={props.last}
+        />
       </box>
     </Show>
   )

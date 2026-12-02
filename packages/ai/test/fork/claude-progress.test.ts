@@ -5,11 +5,12 @@ import { Effect } from "effect"
 import { Base64 } from "effect/encoding"
 import { ai } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers.js"
-import { Auth, LLMClient } from "../../src/route.js"
+import { Auth } from "../../src/route.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
 import { ClaudeProgress } from "../../src/protocols/utils/claude-progress.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
+import { generateResponse } from "../lib/response.js"
 import { sseEvents } from "../lib/sse.js"
 
 // Signatures are built here with the observed layout rather than copied from real responses, which encrypt the
@@ -90,8 +91,8 @@ describe("Claude progress updates", () => {
         { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 9 } },
         { type: "message_stop" },
       )
-      const response = yield* LLMClient.generate(
-        ai.request({ id: "req_1", model: anthropic, prompt: "Ask me.", cache: "none", maxTokens: 64 }),
+      const response = yield* generateResponse(
+        ai.request({ model: anthropic, prompt: "Ask me.", cache: "none", maxTokens: 64 }),
       ).pipe(Effect.provide(fixedResponse(body)))
       const [reasoning, progress, ...rest] = reasoningEnds(response.events)
       expect(rest).toEqual([])
@@ -124,13 +125,13 @@ describe("Claude progress updates", () => {
       const model = AmazonBedrock.configure({ baseURL: "https://bedrock-runtime.test", apiKey: "test-bearer" }).model(
         "anthropic.claude-opus-5-5-v1:0",
       )
-      const request = ai.request({ id: "req_1", model, prompt: "Ask me.", cache: "none", maxTokens: 64 })
+      const request = ai.request({ model, prompt: "Ask me.", cache: "none", maxTokens: 64 })
       const signed = (index: number, signature: string) => [
         ["contentBlockDelta", { contentBlockIndex: index, delta: { reasoningContent: { text: "A note." } } }] as const,
         ["contentBlockDelta", { contentBlockIndex: index, delta: { reasoningContent: { signature } } }] as const,
       ]
 
-      const ended = yield* LLMClient.generate(request).pipe(
+      const ended = yield* generateResponse(request).pipe(
         Effect.provide(
           body(
             ["messageStart", { role: "assistant" }],
@@ -143,7 +144,7 @@ describe("Claude progress updates", () => {
       expect(reasoningEnds(ended.events)).toMatchObject([{ id: "reasoning-0", progress: true }])
 
       // A redacted block stays open until the stream halts, which closes it with its signature.
-      const halted = yield* LLMClient.generate(request).pipe(
+      const halted = yield* generateResponse(request).pipe(
         Effect.provide(
           body(
             ["messageStart", { role: "assistant" }],

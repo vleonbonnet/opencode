@@ -1,10 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, CacheHint } from "../../src/effect.js"
-import { Auth, LLMClient } from "../../src/route.js"
+import { Auth } from "../../src/route.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
+import { generateResponse } from "../lib/response.js"
 import { sseEvents } from "../lib/sse.js"
 
 // The model and request of the upstream Anthropic Messages route tests.
@@ -13,7 +14,6 @@ const model = AnthropicMessages.route
   .model({ id: "claude-sonnet-4-5" })
 
 const request = ai.request({
-  id: "req_1",
   model,
   system: { type: "text", text: "You are concise.", cache: new CacheHint({ type: "ephemeral" }) },
   prompt: "Say hello.",
@@ -38,8 +38,8 @@ describe("Anthropic Messages route", () => {
         },
         { type: "message_stop" },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
-      const finishes = response.events.filter((event) => event.type === "step-finish" || event.type === "finish")
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
+      const finishes = response.events.filter((event) => event.type === "finish")
       expect(finishes.length).toBeGreaterThan(0)
       for (const finish of finishes)
         expect(finish).toMatchObject({
@@ -48,7 +48,7 @@ describe("Anthropic Messages route", () => {
 
       // An empty list is a report that nothing changed, unlike a response without one.
       const finishOf = (start: Record<string, unknown>) =>
-        LLMClient.generate(request).pipe(
+        generateResponse(request).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents(

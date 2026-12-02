@@ -107,7 +107,7 @@ describe("Patch", () => {
             "\r\n",
           ),
         ),
-      ).toEqual([{ type: "add", path: "new.txt", contents: "first\nsecond" }])
+      ).toEqual([{ type: "add", path: "new.txt", contents: "first\nsecond\n" }])
     })
   })
 })

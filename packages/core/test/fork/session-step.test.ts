@@ -74,10 +74,7 @@ const failedToolCall = (executeTool: SessionModelRequest.Prepared["executeTool"]
       },
     )
     yield* llm.push(
-      TestLLM.complete(
-        { reason: { normalized: "tool-calls" } },
-        LLMEvent.toolCall({ id: "call-test", name: "test", input: {} }),
-      ),
+      TestLLM.complete({ reason: "tool-calls" }, LLMEvent.toolCall({ id: "call-test", name: "test", input: {} })),
     )
     yield* steps
       .attempt({

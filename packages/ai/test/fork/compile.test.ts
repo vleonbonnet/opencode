@@ -19,8 +19,7 @@ describe("compileHttpRequest", () => {
         model,
         prompt: "Say hello.",
         cache: "none",
-        headers: { "x-extra": "1" },
-        http: { body: { store: false } },
+        http: { headers: { "x-extra": "1" }, body: { store: false } },
       })
       const sent: Array<{ url: string; headers: Record<string, string>; body: string }> = []
       yield* LLMClient.generate(request).pipe(
@@ -64,8 +63,7 @@ describe("compileHttpRequest", () => {
           .with({ endpoint: { baseURL: "https://api.anthropic.test/v1" }, auth: credential.header("x-api-key") })
           .model({ id: "claude-opus-5-5" }),
         prompt: "Say hello.",
-        headers: { "x-extra": "1" },
-        http: { body: { metadata: { user_id: "u" } } },
+        http: { headers: { "x-extra": "1" }, body: { metadata: { user_id: "u" } } },
       })
       const rendered = yield* LLMClient.compileHttpRequest(request, { authenticate: false })
       expect(loaded).toBe(0)

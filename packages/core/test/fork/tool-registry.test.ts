@@ -142,6 +142,46 @@ describe("Tool", () => {
     }),
   )
 
+  it.effect(
+    "keeps a tool the acting rules wholly disable out of reach of tool.call, though another agent lists it",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* Tool.Service
+        yield* transform(service, { insert: make() }, { codemode: false })
+        yield* transform(
+          service,
+          {
+            outer: {
+              name: "outer",
+              description: "Calls insert",
+              input: Schema.Struct({ text: Schema.String }),
+              output: Schema.Unknown,
+              execute: (_, context) =>
+                context.tool.call("insert", { text: "nested" }).pipe(
+                  Effect.match({ onFailure: (error) => error.message, onSuccess: (result) => result.output }),
+                  Effect.map((output) => ({ output })),
+                ),
+            },
+          },
+          { codemode: false },
+        )
+        const plan: Permission.Ruleset = [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "insert", resource: "*", effect: "deny" },
+        ]
+        const build: Permission.Ruleset = [{ action: "*", resource: "*", effect: "allow" }]
+        const planned = yield* service.snapshot(PermissionPolicy.fromRules(plan), { exposure: [plan, build] })
+        const built = yield* service.snapshot(PermissionPolicy.fromRules(build), { exposure: [build, plan] })
+
+        // Build's rules keep insert listed for plan, but a tool plan runs can't reach it any more than plan can.
+        expect(planned.definitions.map((tool) => tool.name)).toContain("insert")
+        expect((yield* planned.execute({ ...call("outer"), agent: Agent.ID.make("plan") })).output).toBe(
+          'No tool named "insert" is available to this call.',
+        )
+        expect((yield* built.execute(call("outer"))).output).toEqual({ text: "nested" })
+      }),
+  )
+
   it.effect("leaves out what any delegation ceiling wholly disables, whatever the exposure allows", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service

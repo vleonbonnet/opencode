@@ -10,7 +10,7 @@ export * as CacheGate from "./gate.js"
 // The runner builds each request as upstream does; `build` names what it adds. A dry run goes through `consent`, and
 // the runner builds again with the consent it returns.
 
-import { AIError, LLMClient, type LLMClientShape, type LLMRequest } from "@opencode/ai/effect"
+import { AIError, LLMClient, type LLMClientService, type LLMRequest } from "@opencode/ai/effect"
 import type { StreamOptions } from "@opencode/ai/route"
 import { STALE_THINKING_ERROR } from "@opencode/schema/session-cache"
 import { Effect, Exit, Option, Stream } from "effect"
@@ -52,7 +52,7 @@ export interface Build {
 
 /** Run a dry-run request's stream to the wire and return what it left in CAPTURE. Nothing is sent. */
 export const capture = (
-  llm: LLMClientShape,
+  llm: LLMClientService["Service"],
   prepared: { readonly request: LLMRequest; readonly options: StreamOptions },
   holder: CacheWire.Capture,
 ) =>

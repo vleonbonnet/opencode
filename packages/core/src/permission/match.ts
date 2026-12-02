@@ -9,10 +9,19 @@ import { Wildcard } from "../util/wildcard.js"
 /** Actions whose resources are file paths. */
 export const pathActions = ["external_directory", "read", "edit"] as const
 
-/** macOS volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
-export function ignoresCase(action: string) {
-  return process.platform === "darwin" && pathActions.some((item) => item === action)
+/** macOS and Windows volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
+export function ignoresCase(action: string, resource?: string) {
+  if (!pathActions.some((item) => item === action)) return false
+  // Windows paths ignore case on any host: local server paths (`C:/…`, `//server/…`, `\\server\…`)
+  // and machine/local-prefixed paths (`win:C:/…`, `win:\\server\…`, `win://server/…`, `local:C:/…`).
+  return (
+    process.platform === "darwin" ||
+    process.platform === "win32" ||
+    (resource !== undefined && WINDOWS_PATH.test(resource))
+  )
 }
+
+const WINDOWS_PATH = /^(?:[a-z][a-z0-9-]{1,62}:)?(?:[A-Za-z]:[\\/]|\/\/|\\\\)/
 
 export function evaluate(action: string, resource: string, ...rulesets: Permission.Ruleset[]): Permission.Rule {
   return (
@@ -27,7 +36,7 @@ export function evaluate(action: string, resource: string, ...rulesets: Permissi
 // The rule that decides ACTION on RESOURCE, the last one matching; none when no rule matches, and asking is the
 // default.
 export function deciding(action: string, resource: string, ...rulesets: Permission.Ruleset[]) {
-  const ignoreCase = ignoresCase(action)
+  const ignoreCase = ignoresCase(action, resource)
   return rulesets
     .flat()
     .findLast((rule) => Wildcard.match(action, rule.action) && Wildcard.match(resource, rule.resource, ignoreCase))
@@ -42,11 +51,10 @@ export function spellings(input: Pick<Permission.Request, "resources" | "alterna
 // any of them, with the spelling it matched; none when no rule matches any, and asking is the default.
 export function decidingAny(action: string, spellings: readonly string[], ...rulesets: Permission.Ruleset[]) {
   const rules = rulesets.flat()
-  const ignoreCase = ignoresCase(action)
   for (let index = rules.length - 1; index >= 0; index--) {
     const rule = rules[index]
     if (!Wildcard.match(action, rule.action)) continue
-    const spelling = spellings.find((item) => Wildcard.match(item, rule.resource, ignoreCase))
+    const spelling = spellings.find((item) => Wildcard.match(item, rule.resource, ignoresCase(action, item)))
     if (spelling !== undefined) return { rule, spelling }
   }
 }
@@ -86,10 +94,6 @@ export function policyMatch(policy: PermissionPolicy.Policy, action: string, nam
       return decidingAny(action, names, policy.rules)
     case "override":
       return decidingAny(action, names, policy.next) ?? policyMatch(policy.base, action, names)
-    case "restrict": {
-      const denies = policy.denies.map((rule) => ({ ...rule, effect: "deny" as const }))
-      return decidingAny(action, names, denies) ?? policyMatch(policy.base, action, names)
-    }
     case "fallback": {
       const primary = policyMatch(policy.base, action, names)
       if (primary && primary.rule.effect !== "ask") return primary

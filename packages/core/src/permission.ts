@@ -1,6 +1,7 @@
 export * as Permission from "./permission.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { isRecord } from "@opencode/util/record"
 import { Context, Deferred, Effect, Layer, Schema, Scope } from "effect"
 import { Permission } from "@opencode/schema/permission"
 import type { Tool } from "@opencode/schema/tool"
@@ -123,10 +124,6 @@ export function evaluate(action: string, resource: string, ...rulesets: Permissi
 /** True when every resource for `action` is denied; trailing narrow denies preserve a blanket deny while any `allow` or `ask` keeps the action reachable. */
 export function isActionDenied(action: string, ...rulesets: Permission.Ruleset[]): boolean {
   return PermissionPolicy.isActionDenied(PermissionPolicy.fromRules(...rulesets), action)
-}
-
-export function merge(...rulesets: Permission.Ruleset[]): Permission.Ruleset {
-  return rulesets.flat()
 }
 
 export type Ceiling = PermissionDelegation.Ceiling
@@ -269,7 +266,8 @@ const layer = Layer.effect(
 
     const nested: Interface["nested"] = (call, parent) =>
       Effect.acquireRelease(
-        Effect.sync(() => void parents.set(call, parent)),
+        // A call nested in a nested call shows on the row the outer one shows on.
+        Effect.sync(() => void parents.set(call, parents.get(parent) ?? parent)),
         () => Effect.sync(() => void parents.delete(call)),
       )
 
@@ -319,6 +317,17 @@ const layer = Layer.effect(
       }
     })
 
+    const blocked = (
+      input: AssertInput,
+      result: { readonly policy: PermissionPolicy.Policy; readonly message?: string },
+    ) =>
+      new BlockedError({
+        rules: PermissionPolicy.relevant(result.policy, input.action),
+        permission: input.action,
+        resources: input.resources,
+        reason: result.message,
+      })
+
     function request(input: AssertInput, result: { message?: string; reasons: Permission.Reason[] }): Request {
       return {
         id: input.id ?? ID.create(),
@@ -327,11 +336,7 @@ const layer = Layer.effect(
         resources: input.resources,
         ...(input.alternates ? { alternates: input.alternates } : {}),
         save: input.save,
-        // Tools copy optional inputs straight into metadata; undefined values are not JSON and would
-        // fail the HttpApi response encoder when clients list pending requests.
-        metadata:
-          input.metadata &&
-          Object.fromEntries(Object.entries(input.metadata).filter(([, value]) => value !== undefined)),
+        metadata: input.metadata && withoutUndefined(input.metadata),
         source: row(input.source),
         message: result.message,
         // None when the rules allow every resource and a plugin asks.
@@ -372,14 +377,7 @@ const layer = Layer.effect(
         const result = yield* evaluateInput(input)
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
-            if (result.effect === "deny") {
-              return yield* new BlockedError({
-                rules: PermissionPolicy.relevant(result.policy, input.action),
-                permission: input.action,
-                resources: input.resources,
-                reason: result.message,
-              })
-            }
+            if (result.effect === "deny") return yield* blocked(input, result)
             if (result.effect === "allow") return
             const item = yield* create(request(input, result), input)
             return yield* restore(Deferred.await(item.deferred)).pipe(
@@ -403,12 +401,7 @@ const layer = Layer.effect(
     const assertNotDenied = Effect.fn("Permission.assertNotDenied")(function* (input: AssertInput) {
       const result = yield* evaluateInput(input)
       if (result.effect !== "deny") return
-      return yield* new BlockedError({
-        rules: PermissionPolicy.relevant(result.policy, input.action),
-        permission: input.action,
-        resources: input.resources,
-        reason: result.message,
-      })
+      return yield* blocked(input, result)
     })
 
     const allows = Effect.fn("Permission.allows")(function* (input: AssertInput) {
@@ -502,6 +495,16 @@ const layer = Layer.effect(
     return Service.of({ ask, assert, assertNotDenied, allows, reply, ceilings, get, forSession, list, nested, close })
   }),
 )
+
+// Tools copy optional inputs straight into metadata, nested objects included; undefined values are not JSON
+// and would fail the HttpApi response encoder when clients list pending requests.
+function withoutUndefined(record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(record)
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) => [key, isRecord(value) ? withoutUndefined(value) : value]),
+  )
+}
 
 export const node = makeLocationNode({
   service: Service,
