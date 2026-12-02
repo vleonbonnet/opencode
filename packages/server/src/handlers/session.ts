@@ -32,6 +32,7 @@ import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, sk
 
 import { SessionPreflight } from "@opencode/core/session/cache/preflight"
 import { SessionCache } from "@opencode/core/session/cache/service"
+import { SessionQuestionWait } from "@opencode/core/session/question-wait"
 import { SessionSearchService } from "@opencode/core/session/search/service"
 
 function missingForm(id: Form.ID) {
@@ -46,6 +47,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const instances = yield* Instance.Service
     const preflight = yield* SessionPreflight.Service
     const cache = yield* SessionCache.Service
+    const questionWait = yield* SessionQuestionWait.Service
     const searchIndex = yield* SessionSearchService.Service
     const requireSession = (sessionID: Session.ID) =>
       session.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
@@ -165,8 +167,14 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.active",
         Effect.fn(function* () {
           const active = yield* session.active
+          // Fork: marks the sessions that only wait for the user's answer to a question (SessionQuestionWait).
+          const waiting = yield* questionWait.waiting(active)
+          const entry = (sessionID: Session.ID) => ({
+            type: "running" as const,
+            ...(waiting.has(sessionID) && { experimental: { waiting: "question" as const } }),
+          })
           return {
-            data: Object.fromEntries(Array.from(active, (sessionID) => [sessionID, { type: "running" as const }])),
+            data: Object.fromEntries(Array.from(active, (sessionID) => [sessionID, entry(sessionID)])),
           }
         }),
       )

@@ -1,11 +1,12 @@
 import { describe, expect } from "bun:test"
-import { LanguageModel, LLMEvent, type LLMRequest } from "@opencode/ai/effect"
+import { LanguageModel, LLMEvent, type LLMRequest, ToolFailure } from "@opencode/ai/effect"
 import { AnthropicMessages } from "@opencode/ai/protocols"
 import { compileHttpRequest } from "@opencode/ai/route"
 import { TestLLM } from "@opencode/ai/testing"
-import { Cause, Effect, Exit, Fiber, Option, Schema, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Option, Schema, type Scope, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import type { Bus } from "@opencode/core/bus"
+import { Database } from "@opencode/core/database/database"
 import { Form } from "@opencode/core/form"
 import { ID } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
@@ -15,10 +16,12 @@ import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
+import { SessionQuestionWait } from "@opencode/core/session/question-wait"
 import { SessionRunner } from "@opencode/core/session/runner/index"
 import { Tool } from "@opencode/core/tool"
 import { QuestionTool } from "@opencode/core/tool/plugin/question"
 import { QuestionBody } from "@opencode/core/tool/plugin/question-body"
+import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Info as ToolInfo } from "@opencode/schema/tool"
 import { Expected } from "../../lib/session-message"
 import { permissionLayer } from "../../lib/permission"
@@ -32,7 +35,11 @@ type Provided = any
 
 /** What these scenarios use of the upstream runner scenario, with the Sessions whose drain named a declined call. */
 export interface Scenario {
-  readonly llm: { readonly push: (...responses: ReadonlyArray<Provided>) => Effect.Effect<void> }
+  readonly llm: {
+    readonly push: (...responses: ReadonlyArray<Provided>) => Effect.Effect<void>
+    readonly gate: TestLLM.TestInterface["gate"]
+    readonly wait: TestLLM.TestInterface["wait"]
+  }
   readonly admit: (text: string) => Effect.Effect<unknown, unknown, unknown>
   readonly resume: Effect.Effect<unknown, unknown, unknown>
   readonly runPrompt: (text: string) => Effect.Effect<unknown, unknown, unknown>
@@ -43,6 +50,14 @@ export interface Scenario {
   /** The model the Session's requests resolve to; a scenario may replace it. */
   currentModel: LanguageModel
   readonly session: Provided
+  /** Holds the `echo` tool's calls until released, once COUNT of them run. */
+  readonly blockTools: (
+    count?: number,
+  ) => Effect.Effect<
+    { readonly started: Effect.Effect<void>; readonly release: Effect.Effect<void> },
+    never,
+    Scope.Scope
+  >
 }
 
 /** The session runner harness of the upstream SessionRunnerLLM tests, which host these. */
@@ -349,9 +364,9 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
     const answered = QuestionTool.toModelContent(questions, [["a.ts"]])
 
     /** The next question form shown for the Session, once it is. */
-    const nextForm = (s: Scenario) =>
+    const nextForm = (s: Scenario, id: Session.ID = sessionID) =>
       s.bus.subscribe(Form.Event.Created).pipe(
-        Stream.filter((event) => event.data.form.sessionID === sessionID),
+        Stream.filter((event) => event.data.form.sessionID === id),
         Stream.runHead,
         Effect.map(Option.getOrThrow),
         Effect.map((event) => event.data.form),
@@ -497,6 +512,162 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
       ])
     })
 
+    /** Whether the Session's only open work is waiting for the user's answer to a question. */
+    const waitsOnQuestion = (id: Session.ID = sessionID) =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        return yield* SessionQuestionWait.waitsOnQuestion(database.db, id)
+      })
+
+    /** The end of the Session's next model response, once it ends. */
+    const nextStreamed = (s: Scenario, id: Session.ID = sessionID) =>
+      s.bus.subscribe(SessionEvent.Step.Streamed).pipe(
+        Stream.filter((event) => event.data.sessionID === id),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      )
+
+    const questionCall = LLMEvent.toolCall({ id: "call-question", name: "question", input: { questions } })
+
+    scenario("marks a Session that only waits on a question, until the user answers it", function* (s) {
+      yield* registerToolPlugin(QuestionTool.Plugin).pipe(
+        Effect.provide(permissionLayer({ assert: () => Effect.void })),
+      )
+      const forms = yield* Form.Service
+      yield* s.admit("Ask me")
+      yield* s.llm.push(TestLLM.toolCalls(questionCall), TestLLM.text("Using a.ts", "text-after"))
+      const asked = yield* nextForm(s)
+      const streamed = yield* nextStreamed(s)
+      const run = yield* s.resume.pipe(Effect.forkChild)
+      const form = yield* Fiber.join(asked)
+      yield* Fiber.join(streamed)
+      expect(yield* waitsOnQuestion()).toBe(true)
+
+      // The answer sends the next request: the Session works again.
+      const gate = yield* s.llm.gate()
+      yield* forms.reply({ id: form.id, answer: { q0: "a.ts" } })
+      yield* gate.started
+      expect(yield* waitsOnQuestion()).toBe(false)
+      yield* gate.release
+      yield* Fiber.join(run)
+      expect(yield* waitsOnQuestion()).toBe(false)
+    })
+
+    scenario("marks a Session only once the other call beside its question has ended", function* (s) {
+      yield* registerToolPlugin(QuestionTool.Plugin).pipe(
+        Effect.provide(permissionLayer({ assert: () => Effect.void })),
+      )
+      const forms = yield* Form.Service
+      const tools = yield* s.blockTools()
+      yield* s.admit("Ask me while you echo")
+      yield* s.llm.push(
+        TestLLM.toolCalls(questionCall, LLMEvent.toolCall({ id: "call-echo", name: "echo", input: { text: "slow" } })),
+        TestLLM.text("Using a.ts", "text-after"),
+      )
+      const asked = yield* nextForm(s)
+      const streamed = yield* nextStreamed(s)
+      const echoed = yield* s.bus.subscribe(SessionEvent.Tool.Success).pipe(
+        Stream.filter((event) => event.data.id === "call-echo"),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      const run = yield* s.resume.pipe(Effect.forkChild)
+      const form = yield* Fiber.join(asked)
+      yield* Fiber.join(streamed)
+      yield* tools.started
+      expect(yield* waitsOnQuestion()).toBe(false)
+
+      yield* tools.release
+      yield* Fiber.join(echoed)
+      expect(yield* waitsOnQuestion()).toBe(true)
+      yield* forms.reply({ id: form.id, answer: { q0: "a.ts" } })
+      yield* Fiber.join(run)
+    })
+
+    scenario("does not mark a Session whose model response still streams", function* (s) {
+      yield* registerToolPlugin(QuestionTool.Plugin).pipe(
+        Effect.provide(permissionLayer({ assert: () => Effect.void })),
+      )
+      yield* s.admit("Ask me")
+      // The question is on screen while the provider still sends the response.
+      yield* s.llm.push(TestLLM.hangAfter(questionCall))
+      const asked = yield* nextForm(s)
+      const run = yield* s.resume.pipe(Effect.exit, Effect.forkChild)
+      yield* Fiber.join(asked)
+      expect(yield* waitsOnQuestion()).toBe(false)
+      yield* s.session.interrupt(sessionID)
+      yield* Fiber.join(run)
+    })
+
+    scenario("does not mark a Session whose other call waits on a permission request", function* (s) {
+      yield* registerToolPlugin(QuestionTool.Plugin).pipe(
+        Effect.provide(permissionLayer({ assert: () => Effect.void })),
+      )
+      // A tool that asks before it acts, and whose request the user has not answered.
+      const requested = yield* Deferred.make<void>()
+      yield* registerToolPlugin(guarded).pipe(
+        Effect.provide(
+          permissionLayer({ assert: () => Deferred.succeed(requested, undefined).pipe(Effect.andThen(Effect.never)) }),
+        ),
+      )
+      yield* s.admit("Ask me, then write")
+      yield* s.llm.push(
+        TestLLM.toolCalls(questionCall, LLMEvent.toolCall({ id: "call-guarded", name: "guarded", input: {} })),
+      )
+      const asked = yield* nextForm(s)
+      const streamed = yield* nextStreamed(s)
+      const run = yield* s.resume.pipe(Effect.exit, Effect.forkChild)
+      yield* Fiber.join(asked)
+      yield* Fiber.join(streamed)
+      yield* Deferred.await(requested)
+      expect(yield* waitsOnQuestion()).toBe(false)
+      yield* s.session.interrupt(sessionID)
+      yield* Fiber.join(run)
+    })
+
+    scenario("does not mark a Session whose question call waits on its permission request", function* (s) {
+      const requested = yield* Deferred.make<void>()
+      yield* registerToolPlugin(QuestionTool.Plugin).pipe(
+        Effect.provide(
+          permissionLayer({ assert: () => Deferred.succeed(requested, undefined).pipe(Effect.andThen(Effect.never)) }),
+        ),
+      )
+      yield* s.admit("Ask me")
+      yield* s.llm.push(TestLLM.toolCalls(questionCall))
+      const streamed = yield* nextStreamed(s)
+      const run = yield* s.resume.pipe(Effect.exit, Effect.forkChild)
+      yield* Fiber.join(streamed)
+      yield* Deferred.await(requested)
+      expect(yield* waitsOnQuestion()).toBe(false)
+      yield* s.session.interrupt(sessionID)
+      yield* Fiber.join(run)
+    })
+
+    scenario("marks a subagent waiting on a question on its own, while its parent works", function* (s) {
+      yield* registerToolPlugin(QuestionTool.Plugin).pipe(
+        Effect.provide(permissionLayer({ assert: () => Effect.void })),
+      )
+      // A subagent runs in the background: its parent keeps working, here on a request still in flight.
+      yield* s.admit("Work")
+      yield* s.llm.push(TestLLM.hangAfter())
+      const parent = yield* s.resume.pipe(Effect.exit, Effect.forkChild)
+      yield* s.llm.wait(1)
+      const child = yield* s.session.create({ parentID: sessionID, title: "Subagent" })
+      yield* s.session.prompt({ sessionID: child.id, text: "Ask me", resume: false })
+      yield* s.llm.push(TestLLM.toolCalls(questionCall))
+      const asked = yield* nextForm(s, child.id)
+      const streamed = yield* nextStreamed(s, child.id)
+      const run = yield* s.session.resume(child.id).pipe(Effect.exit, Effect.forkChild)
+      yield* Fiber.join(asked)
+      yield* Fiber.join(streamed)
+      expect(yield* waitsOnQuestion(child.id)).toBe(true)
+      expect(yield* waitsOnQuestion(sessionID)).toBe(false)
+      yield* s.session.interrupt(child.id)
+      yield* s.session.interrupt(sessionID)
+      yield* Fiber.join(run)
+      yield* Fiber.join(parent)
+    })
+
     // A Claude model on a route that takes tool changes in place, as `supportsToolUpdates` configures it.
     const inline = LanguageModel.make({
       id: "claude-opus-5-5",
@@ -525,39 +696,42 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
     const body = (request: LLMRequest) =>
       Effect.map(compileHttpRequest(request, { authenticate: false }), (compiled) => JSON.parse(compiled.body ?? "{}"))
 
-    scenario("sends a changed direct tool in place, after the user message, and again in every later request", function* (s) {
-      s.currentModel = inline
-      const registry = yield* Tool.Service
-      yield* transformTools(registry, { lookup: lookup(V1) }, { codemode: false })
-      yield* s.llm.push(TestLLM.text("One", "text-one"))
-      yield* s.runPrompt("First")
-      // An upgrade or a plugin redefines the tool.
-      yield* transformTools(registry, { lookup: lookup(V2) }, { codemode: false })
-      yield* s.llm.push(TestLLM.text("Two", "text-two"))
-      yield* s.runPrompt("Second")
-      yield* s.llm.push(TestLLM.text("Three", "text-three"))
-      yield* s.runPrompt("Third")
+    scenario(
+      "sends a changed direct tool in place, after the user message, and again in every later request",
+      function* (s) {
+        s.currentModel = inline
+        const registry = yield* Tool.Service
+        yield* transformTools(registry, { lookup: lookup(V1) }, { codemode: false })
+        yield* s.llm.push(TestLLM.text("One", "text-one"))
+        yield* s.runPrompt("First")
+        // An upgrade or a plugin redefines the tool.
+        yield* transformTools(registry, { lookup: lookup(V2) }, { codemode: false })
+        yield* s.llm.push(TestLLM.text("Two", "text-two"))
+        yield* s.runPrompt("Second")
+        yield* s.llm.push(TestLLM.text("Three", "text-three"))
+        yield* s.runPrompt("Third")
 
-      const [one, two, three] = s.requests
-      expect(lookups(one!)).toEqual([V1])
-      expect(two!.tools).toEqual(one!.tools)
-      expect(three!.tools).toEqual(one!.tools)
-      expect(shape(two!)).toEqual(["user", "assistant", "user", `tools +lookup: ${V2}`])
-      expect(shape(three!)).toEqual(["user", "assistant", "user", `tools +lookup: ${V2}`, "assistant", "user"])
-      // Byte for byte on the wire: the third request starts with everything the second sent.
-      const [second, third] = [yield* body(two!), yield* body(three!)]
-      expect(third.tools).toEqual(second.tools)
-      const withoutMarkers = (messages: ReadonlyArray<{ content: ReadonlyArray<Record<string, unknown>> }>) =>
-        messages.map((message) => ({
-          ...message,
-          content: message.content.map(({ cache_control: _marker, ...block }) => block),
-        }))
-      expect(withoutMarkers(third.messages.slice(0, second.messages.length))).toEqual(withoutMarkers(second.messages))
-      expect(second.messages.at(-1)).toMatchObject({
-        role: "system",
-        content: [{ type: "tool_addition", tool: { definition: { name: "lookup", description: V2 } } }],
-      })
-    })
+        const [one, two, three] = s.requests
+        expect(lookups(one!)).toEqual([V1])
+        expect(two!.tools).toEqual(one!.tools)
+        expect(three!.tools).toEqual(one!.tools)
+        expect(shape(two!)).toEqual(["user", "assistant", "user", `tools +lookup: ${V2}`])
+        expect(shape(three!)).toEqual(["user", "assistant", "user", `tools +lookup: ${V2}`, "assistant", "user"])
+        // Byte for byte on the wire: the third request starts with everything the second sent.
+        const [second, third] = [yield* body(two!), yield* body(three!)]
+        expect(third.tools).toEqual(second.tools)
+        const withoutMarkers = (messages: ReadonlyArray<{ content: ReadonlyArray<Record<string, unknown>> }>) =>
+          messages.map((message) => ({
+            ...message,
+            content: message.content.map(({ cache_control: _marker, ...block }) => block),
+          }))
+        expect(withoutMarkers(third.messages.slice(0, second.messages.length))).toEqual(withoutMarkers(second.messages))
+        expect(second.messages.at(-1)).toMatchObject({
+          role: "system",
+          content: [{ type: "tool_addition", tool: { definition: { name: "lookup", description: V2 } } }],
+        })
+      },
+    )
 
     scenario("lists the current tools again once a compaction rewrote the history", function* (s) {
       s.currentModel = inline
@@ -597,3 +771,27 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
       expect(shape(two!)).toEqual(["user", "assistant", "user"])
     })
   })
+
+/** A tool that asks for the user's permission before it acts. */
+const guarded = {
+  id: "test.guarded",
+  effect: Effect.fn(function* (ctx: Context) {
+    const permission = yield* Permission.Service
+    yield* ctx.tool
+      .transform((editor) =>
+        editor.add({
+          name: "guarded",
+          options: { codemode: false },
+          description: "Write a file",
+          input: Schema.Struct({}),
+          output: Schema.String,
+          execute: (_input, context) =>
+            permission.assert({ action: "guarded", resources: ["*"], ...Permission.invocation(context) }).pipe(
+              Effect.mapError((error) => new ToolFailure({ message: "Permission denied: guarded", error })),
+              Effect.as({ output: "written", content: "written" }),
+            ),
+        }),
+      )
+      .pipe(Effect.orDie)
+  }),
+}

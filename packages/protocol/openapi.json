@@ -28527,6 +28527,9 @@
       "SessionActive": {
         "type": "object",
         "properties": {
+          "experimental": {
+            "$ref": "#/components/schemas/SessionActive.Experimental"
+          },
           "type": {
             "type": "string",
             "enum": ["running"]
@@ -28534,6 +28537,18 @@
         },
         "required": ["type"],
         "additionalProperties": false
+      },
+      "SessionActive.Experimental": {
+        "type": "object",
+        "properties": {
+          "waiting": {
+            "type": "string",
+            "enum": ["question"],
+            "description": "Set while the session's only open work is waiting for the user's answer to a question. OpenCode can restart then without loss: the next server asks the question again, linked to the same tool call."
+          }
+        },
+        "additionalProperties": false,
+        "description": "Experimental: may change without compatibility guarantees."
       },
       "SessionBusyErrorEncoded": {
         "type": "object",

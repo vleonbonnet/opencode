@@ -81,7 +81,7 @@ export type FileDiffInfo = {
 
 export type SessionsCursor = string
 
-export type SessionActive = { type: "running" }
+export type SessionActiveExperimental = { waiting?: "question" }
 
 export type PromptBase64 = string
 
@@ -561,6 +561,8 @@ export type SessionRevert = {
   snapshot?: SnapshotID
   files?: Array<FileDiffInfo>
 }
+
+export type SessionActive = { experimental?: SessionActiveExperimental; type: "running" }
 
 export type GenerateImageOutput2 = { type: "image"; data: PromptBase64; mime: string; name?: string }
 

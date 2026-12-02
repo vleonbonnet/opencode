@@ -71,6 +71,7 @@ import type { EmbeddedRoutesOptions, ServerOptions } from "./options"
 
 import { SessionPreflight } from "@opencode/core/session/cache/preflight"
 import { SessionCache } from "@opencode/core/session/cache/service"
+import { SessionQuestionWait } from "@opencode/core/session/question-wait"
 import { SessionSearchService } from "@opencode/core/session/search/service"
 
 const applicationServiceNodes = [
@@ -110,6 +111,7 @@ const applicationServiceNodes = [
   SessionRestart.node,
   SessionPreflight.node,
   SessionCache.node,
+  SessionQuestionWait.node,
   SessionSearchService.node,
   Automation.node,
   // Read by the blob route.

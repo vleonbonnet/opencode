@@ -42,9 +42,11 @@ import { Form } from "@opencode/schema/form"
 import { PublicSessionMessage } from "./message.js"
 
 import { SessionCache } from "@opencode/schema/session-cache"
+import { SessionActiveExperimental } from "./session-active.js"
 import { SessionSearch } from "@opencode/schema/session-search"
 
 const SessionActive = Schema.Struct({
+  experimental: SessionActiveExperimental.pipe(optional),
   type: Schema.Literal("running"),
 }).annotate({ identifier: "SessionActive" })
 
