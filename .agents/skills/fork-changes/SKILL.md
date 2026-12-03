@@ -20,12 +20,13 @@ Done means: the change works, and `git diff --no-ext-diff upstream/dev...HEAD --
 7. Do not append fork lines at the end of an upstream list of service bindings, layer dependencies or fields. Upstream appends there too. Insert them after a line in the middle of the list.
 8. Put fork tests under `test/fork`. When a test needs a large upstream harness, put it in `test/fork/hosted` and export `forkTests(harness)`. The upstream test file then has only the import and one call at its end.
 9. When the fork moves upstream code into a fork module, re-export it where upstream had it, with a one-line comment that says where to port upstream's changes. A conflict there is useful: it shows an upstream change that the fork must port. For example, permission matching lives in `packages/core/src/permission/match.ts`.
-10. When upstream ships what a fork change does, drop the fork's version and use upstream's.
+10. When upstream ships what a fork change does, drop the fork's version and its tests, and use upstream's. Look for this in every upstream merge: on 2026-12-03, the fork's MCP connect retries and its declined-call stop duplicated upstream's `McpLifecycle` and `c270f54a00`, and conflicted in 8 files.
+11. When a fork change is not specific to this setup, such as a bug fix or a general feature, also open an issue or a pull request on `anomalyco/opencode`, and put its URL in the fork commit message. Upstream's version replaces the fork's under rule 10.
 
 ## Merge upstream by hand
 
 1. Make a worktree of `main` on a new branch, install with `bun install --frozen-lockfile`, and run `git fetch upstream dev` and `git merge --no-edit FETCH_HEAD`.
-2. For each conflict, read upstream's commit and the fork commit behind the lines. Keep both behaviors, in the shape the rules above give.
+2. For each conflict, read upstream's commit and the fork commit behind the lines. Keep both behaviors, in the shape the rules above give, unless upstream's commit does what the fork commit does: then apply rule 10.
 3. Run `bun install --frozen-lockfile` again, because the merge can change `bun.lock`.
 4. Run `bun run check`, `bun run --cwd packages/core migration --check` and `bun run --cwd packages/core test`. Then run each package's `test/fork` with `bun run --cwd PACKAGE ../core/script/test.ts test/fork`.
 5. Write the merge commit message as earlier merges do: the upstream commit, then "Dropped in favor of upstream" and "Carried onto upstream's rewrites" lists.
