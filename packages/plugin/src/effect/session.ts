@@ -108,6 +108,7 @@ export interface SessionHttpRequest {
    */
   readonly dryRun?: boolean
   request: Request
+  response?: Response
 }
 
 export interface SessionHttpResponse {

@@ -1,10 +1,9 @@
 import { Effect, JsonSchema, Schema, Stream } from "effect"
 import { tryRequest } from "./media-model.js"
+import { AI } from "./ai.js"
 import {
-  LLMClient,
-  Service,
   canCompact,
-  compactRequest,
+  unsupportedCompaction,
   type CheckpointRequest,
   type CompactionRequest,
   type EndpointCompactOptions,
@@ -16,7 +15,7 @@ import {
   InvalidRequestError,
   mergeGeneration,
   AIError,
-  LLMEvent,
+  StreamEvent,
   AssistantMessage,
   type LLMResponse,
   type TextResponse,
@@ -107,10 +106,10 @@ export type OutputType<S extends OutputSchema> = S extends Schema.Top ? Schema.S
 export type ObjectResponse<T> = TextResponse & { readonly object: T }
 
 /** Stream events for a request with `schema`: the `finish` event carries the decoded `object`. */
-export type ObjectEvent<T> = Exclude<LLMEvent, Finish> | (Finish & { readonly object: T })
+export type ObjectEvent<T> = Exclude<StreamEvent, Finish> | (Finish & { readonly object: T })
 
 /** Loop events for a request with `schema`: the loop's `finish` event carries the decoded `object`. */
-export type LoopObjectEvent<T> = Exclude<LLMEvent, Finish> | (Finish & { readonly object?: T })
+export type LoopObjectEvent<T> = Exclude<StreamEvent, Finish> | (Finish & { readonly object?: T })
 
 /**
  * Run one model call and return its assistant `message`, `usage` and `finish`. With `schema`, the model must answer
@@ -125,16 +124,19 @@ export function generate<
 >(
   input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
   options?: StreamOptions,
-): Effect.Effect<ObjectResponse<OutputType<S>>, AIError, Service>
+): Effect.Effect<ObjectResponse<OutputType<S>>, AIError, AI.Service>
 export function generate<
   const Model extends LanguageModel,
   Tools extends RequestTools = RequestTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
->(input: LLMRequestInput<Model, Tools, Choice>, options?: StreamOptions): Effect.Effect<TextResponse, AIError, Service>
+>(
+  input: LLMRequestInput<Model, Tools, Choice>,
+  options?: StreamOptions,
+): Effect.Effect<TextResponse, AIError, AI.Service>
 export function generate(input: Input, options?: StreamOptions) {
   return prepare(input).pipe(
     Effect.flatMap(({ request, output }) =>
-      LLMClient.generate(request, options).pipe(
+      AI.generate(request, options).pipe(
         Effect.flatMap((response) =>
           output === undefined
             ? Effect.succeed(response)
@@ -180,12 +182,15 @@ export function stream<
 >(
   input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
   options?: StreamOptions,
-): Stream.Stream<ObjectEvent<OutputType<S>>, AIError, Service>
+): Stream.Stream<ObjectEvent<OutputType<S>>, AIError, AI.Service>
 export function stream<
   const Model extends LanguageModel,
   Tools extends RequestTools = RequestTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
->(input: LLMRequestInput<Model, Tools, Choice>, options?: StreamOptions): Stream.Stream<LLMEvent, AIError, Service>
+>(
+  input: LLMRequestInput<Model, Tools, Choice>,
+  options?: StreamOptions,
+): Stream.Stream<StreamEvent, AIError, AI.Service>
 export function stream(input: Input, options?: StreamOptions) {
   return Stream.unwrap(
     prepare(input).pipe(
@@ -227,12 +232,12 @@ export function loop<
 >(
   input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S },
   options?: StreamOptions,
-): Stream.Stream<LoopObjectEvent<OutputType<S>>, AIError, Service>
+): Stream.Stream<LoopObjectEvent<OutputType<S>>, AIError, AI.Service>
 export function loop<
   const Model extends LanguageModel,
   Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
->(input: LLMLoopInput<Model, Tools, Choice>, options?: StreamOptions): Stream.Stream<LLMEvent, AIError, Service>
+>(input: LLMLoopInput<Model, Tools, Choice>, options?: StreamOptions): Stream.Stream<StreamEvent, AIError, AI.Service>
 export function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: StreamOptions) {
   const { tools, until, ...rest } = input
   return Stream.unwrap(
@@ -282,13 +287,13 @@ const stepStream = (
   request: LLMRequest,
   index: number | undefined,
   options: StreamOptions | undefined,
-  after: (step: Step) => Stream.Stream<LLMEvent, AIError, Service>,
-): Stream.Stream<LLMEvent, AIError, Service> =>
+  after: (step: Step) => Stream.Stream<StreamEvent, AIError, AI.Service>,
+): Stream.Stream<StreamEvent, AIError, AI.Service> =>
   Stream.suspend(() => {
     let state = ResponseFold.empty()
     let finish: Finish | undefined
     let started = false
-    return LLMClient.stream(request, options).pipe(
+    return AI.stream(request, options).pipe(
       Stream.tap((event) =>
         Effect.sync(() => {
           state = ResponseFold.reduce(state, event)
@@ -299,7 +304,7 @@ const stepStream = (
       Stream.mapArray((events) => {
         if (index === undefined || started) return events
         started = true
-        return [LLMEvent.stepStart({ index }), ...events]
+        return [StreamEvent.stepStart({ index }), ...events]
       }),
       Stream.mapError((error) => withPartial(error, ResponseFold.partial(state))),
       Stream.concat(
@@ -308,14 +313,14 @@ const stepStream = (
           if (!response || !finish) return Stream.empty
           const next = after({ response, finish })
           if (index === undefined) return next
-          const stepFinish = LLMEvent.stepFinish({
+          const stepFinish = StreamEvent.stepFinish({
             ...ResponseFold.finish(finish),
             index,
             usage: finish.usage,
             providerMetadata: finish.providerMetadata,
           })
           return Stream.concat(
-            Stream.fromIterable(started ? [stepFinish] : [LLMEvent.stepStart({ index }), stepFinish]),
+            Stream.fromIterable(started ? [stepFinish] : [StreamEvent.stepStart({ index }), stepFinish]),
             next,
           )
         }),
@@ -328,7 +333,7 @@ const finishStep = (
   step: Step,
   usage: Usage | undefined,
   output: Tool | undefined,
-): Effect.Effect<LLMEvent, AIError> => {
+): Effect.Effect<StreamEvent, AIError> => {
   const event: Finish = { ...step.finish, usage, message: step.response.message }
   if (output === undefined) return Effect.succeed(event)
   return decodeObject(output, stepResult(step.response)).pipe(
@@ -348,7 +353,7 @@ const driveLoop = (
   request: LLMRequest,
   steps: ReadonlyArray<TextResponse>,
   usage: Usage | undefined,
-): Stream.Stream<LLMEvent, AIError, Service> =>
+): Stream.Stream<StreamEvent, AIError, AI.Service> =>
   stepStream(request, steps.length, context.options, (step) => {
     const total = addUsage(usage, step.response.usage)
     const calls = pendingCalls(step.response, context.output && OBJECT_TOOL)
@@ -477,11 +482,11 @@ const systemParts = (input: TextRequestFields<LanguageModel>["system"]): Readonl
 export function compact(
   input: CheckpointRequest,
   options: TriggerCompactOptions,
-): Effect.Effect<CompactionCheckpointResponse, AIError, Service>
+): Effect.Effect<CompactionCheckpointResponse, AIError, AI.Service>
 export function compact(
   input: CompactionRequest,
   options?: EndpointCompactOptions,
-): Effect.Effect<CompactionResponse, AIError, Service>
+): Effect.Effect<CompactionResponse, AIError, AI.Service>
 export function compact(
   input: CheckpointRequest | CompactionRequest,
   options?: EndpointCompactOptions | TriggerCompactOptions,
@@ -490,6 +495,19 @@ export function compact(
     Effect.flatMap((normalized) => compactRequest(normalized, options)),
   )
 }
+
+/** Compact through `AI` for `options.mechanism`, failing typed when the request's route does not support it. */
+const compactRequest = (
+  request: LLMRequest,
+  options?: EndpointCompactOptions | TriggerCompactOptions,
+): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError, AI.Service> =>
+  Effect.gen(function* () {
+    const client = yield* AI.Service
+    if (options?.mechanism === "trigger" && canCompact(request, options)) return yield* client.compact(request, options)
+    if ((options?.mechanism === undefined || options.mechanism === "endpoint") && canCompact(request))
+      return yield* client.compact(request, options)
+    return yield* unsupportedCompaction(request.model, options?.mechanism)
+  })
 
 export { canCompact }
 

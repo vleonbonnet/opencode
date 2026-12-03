@@ -8,7 +8,7 @@ export * as SessionPreflight from "./preflight.js"
 // enqueued, persisted or scheduled (hooks see `dryRun`). When earlier thinking is stale, the turn sent with consent is
 // built and predicted too, since it replays those blocks as text.
 
-import { LLMClient, Message } from "@opencode/ai/effect"
+import { AI, Message } from "@opencode/ai/effect"
 import type { ModelRef, PreflightInput } from "@opencode/schema/session-cache"
 import { Cause, Clock, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { Agent } from "../../agent.js"
@@ -34,7 +34,7 @@ import { SessionCache } from "./service.js"
 import type { CacheWire } from "./wire.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
-import { llmClient } from "../../effect/app-node-platform.js"
+import { aiClient } from "../../effect/app-node-platform.js"
 import type { FileSystem } from "../../filesystem.js"
 import { Session } from "../../session.js"
 import type { AttachmentError, NotFoundError } from "../error.js"
@@ -86,7 +86,7 @@ const predict = Effect.fn("SessionPreflight.predict")(function* (input: {
   const compaction = yield* SessionCompaction.Service
   const commands = yield* Command.Service
   const agents = yield* Agent.Service
-  const llm = yield* LLMClient.Service
+  const llm = yield* AI.Service
   const db = (yield* Database.Service).db
   const sessionID = input.session.id
   const request = input.request
@@ -331,7 +331,7 @@ export const layer = Layer.effect(
     const cache = yield* SessionCache.Service
     const instances = yield* Instance.Service
     const database = yield* Database.Service
-    const llm = yield* LLMClient.Service
+    const llm = yield* AI.Service
     const fsUtil = yield* FSUtil.Service
     return Service.of({
       preflight: Effect.fn("SessionPreflight.preflight")(function* (input) {
@@ -342,7 +342,7 @@ export const layer = Layer.effect(
         return yield* run({ session, request }).pipe(
           Effect.provideService(Instance.Service, instances),
           Effect.provideService(Database.Service, database),
-          Effect.provideService(LLMClient.Service, llm),
+          Effect.provideService(AI.Service, llm),
           Effect.provideService(SessionCache.Service, cache),
           Effect.provideService(FSUtil.Service, fsUtil),
         )
@@ -358,5 +358,5 @@ export const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [Session.node, SessionExecution.node, SessionCache.node, Instance.node, Database.node, llmClient, FSUtil.node],
+  deps: [Session.node, SessionExecution.node, SessionCache.node, Instance.node, Database.node, aiClient, FSUtil.node],
 })

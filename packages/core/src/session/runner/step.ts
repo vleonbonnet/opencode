@@ -1,9 +1,10 @@
 export * as SessionStep from "./step.js"
 
 import {
+  AI,
   AIError,
+  ContentPolicyError,
   InvalidProviderOutputError,
-  LLMClient,
   isContextOverflow,
   type ToolCall,
 } from "@opencode/ai/effect"
@@ -24,7 +25,7 @@ import { SessionSchema } from "../schema.js"
 import { toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
 import { SessionRunnerModel } from "./model.js"
-import { createLLMEventPublisher } from "./publish-llm-event.js"
+import { createStreamEventPublisher } from "./publish-stream-event.js"
 import { SessionRunnerRetry } from "./retry.js"
 
 import { SessionPendingInteraction } from "./pending-interaction.js"
@@ -76,7 +77,7 @@ const RESULT_MISSING = { type: "tool.result-missing", message: "Provider did not
 /** Captures Location-scoped dependencies without introducing another service or execution loop. */
 export const make = Effect.gen(function* () {
   const bus = yield* Bus.Service
-  const llm = yield* LLMClient.Service
+  const llm = yield* AI.Service
   const snapshots = yield* Snapshot.Service
   const toolOutput = yield* ToolOutput.Service
 
@@ -95,7 +96,7 @@ export const make = Effect.gen(function* () {
       "gen_ai.agent.name": input.agent,
       ...(input.retryAttempt === undefined ? {} : { "opencode.retry.attempt": input.retryAttempt }),
     })
-    const publisher = createLLMEventPublisher(bus, {
+    const publisher = createStreamEventPublisher(bus, {
       sessionID: input.sessionID,
       assistantMessageID: input.assistantMessageID,
       agent: input.agent,
@@ -229,6 +230,8 @@ export const make = Effect.gen(function* () {
         }
 
         const recorded = publisher.record()
+        const contentFiltered =
+          Exit.isSuccess(stream) && recorded.finish?.finish === "content-filter" ? recorded.failure : undefined
         const unknownFinish =
           Exit.isSuccess(stream) && recorded.finish?.finish === "unknown"
             ? new AIError({
@@ -238,8 +241,13 @@ export const make = Effect.gen(function* () {
                 }),
               })
             : undefined
-        const llmFailure = streamFailure instanceof AIError ? streamFailure : unknownFinish
-        const llmError = llmFailure && !recorded.providerFailed ? toSessionError(llmFailure) : undefined
+        const contentFilterFailure = contentFiltered
+          ? new AIError({ reason: new ContentPolicyError({ message: contentFiltered.message }) })
+          : undefined
+        const llmFailure =
+          (streamFailure instanceof AIError ? streamFailure : undefined) ?? unknownFinish ?? contentFilterFailure
+        const llmError =
+          contentFiltered ?? (llmFailure && !recorded.providerFailed ? toSessionError(llmFailure) : undefined)
         const tokens = recorded.finish?.usage
         yield* Effect.annotateCurrentSpan({
           ...(firstOutputAt === undefined ? {} : { "opencode.llm.first_output_ms": firstOutputAt - started }),
@@ -300,8 +308,9 @@ export const make = Effect.gen(function* () {
         if (toolFailure) yield* publisher.failUnsettledTools(yield* toolOutput.truncateError(toolFailure))
         if (interrupted) yield* publisher.failAssistant(STEP_INTERRUPTED)
 
-        // Parsers may leave unfinished calls without an execution event.
-        if (llmError || (Exit.isSuccess(stream) && !recorded.providerFailed)) {
+        // Parsers may leave unfinished calls without an execution event. Skip when the provider already
+        // failed the step (e.g. content-filter, which also sets llmError), since tools were settled above.
+        if (!recorded.providerFailed && (llmError || Exit.isSuccess(stream))) {
           const missing = yield* publisher.failUnsettledTools(RESULT_MISSING, "hosted")
           if (missing && !llmError && !recorded.finish) yield* publisher.failAssistant(RESULT_MISSING)
           yield* publisher.failIncompleteTools()

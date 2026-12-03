@@ -1,9 +1,9 @@
 // A Session stack whose model is a scripted Anthropic Messages (or OpenAI Chat) provider behind a fake HTTP client:
 // every request is recorded, nothing leaves the process, and replies (streams or errors) are queued by the test.
 
-import { LanguageModel } from "@opencode/ai/effect"
+import { AI, LanguageModel } from "@opencode/ai/effect"
 import { AnthropicMessages, OpenAIChat } from "@opencode/ai/protocols"
-import { Auth, LLMClient, RequestExecutor } from "@opencode/ai/route"
+import { Auth, RequestExecutor } from "@opencode/ai/route"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Command } from "@opencode/core/command"
@@ -274,12 +274,12 @@ const catalog = Layer.mock(Model.Service, {
 /** The Session stack over PROVIDER's HTTP client; on DATABASE, a file a later stack opens again, else in memory. */
 export const stack = (provider: Provider, options?: { readonly database?: string }) => {
   const executor = RequestExecutor.layer.pipe(Layer.provide(provider.layer))
-  const client = LLMClient.layer.pipe(Layer.provide(executor))
+  const client = AI.layer.pipe(Layer.provide(executor))
   const permission = permissionLayer()
   const config = Config.testLayer()
   const replacements = [
     Snapshot.node.replace(Snapshot.noopLayer),
-    LayerNodePlatform.llmClient.replace(client),
+    LayerNodePlatform.aiClient.replace(client),
     SessionRunnerModel.node.replace(modelService),
     InstructionBuiltIns.node.replace(empty.builtins),
     InstructionDiscovery.node.replace(empty.discovery),

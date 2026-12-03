@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
 import { Effect, Redacted, Schema } from "effect"
-import { ai } from "../../src/effect.js"
+import { AI, ai } from "../../src/effect.js"
 import { AnthropicMessages, OpenAIResponses } from "../../src/protocols.js"
-import { Auth, LLMClient } from "../../src/route.js"
+import { Auth, compileHttpRequest } from "../../src/route.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -22,7 +22,7 @@ describe("compileHttpRequest", () => {
         http: { headers: { "x-extra": "1" }, body: { store: false } },
       })
       const sent: Array<{ url: string; headers: Record<string, string>; body: string }> = []
-      yield* LLMClient.generate(request).pipe(
+      yield* AI.generate(request).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Effect.gen(function* () {
@@ -44,7 +44,7 @@ describe("compileHttpRequest", () => {
         ),
         Effect.ignore,
       )
-      const compiled = yield* LLMClient.compileHttpRequest(request)
+      const compiled = yield* compileHttpRequest(request)
       expect(sent).toHaveLength(1)
       expect(compiled.url).toBe(sent[0].url)
       expect(compiled.body).toBe(sent[0].body)
@@ -65,11 +65,11 @@ describe("compileHttpRequest", () => {
         prompt: "Say hello.",
         http: { headers: { "x-extra": "1" }, body: { metadata: { user_id: "u" } } },
       })
-      const rendered = yield* LLMClient.compileHttpRequest(request, { authenticate: false })
+      const rendered = yield* compileHttpRequest(request, { authenticate: false })
       expect(loaded).toBe(0)
       expect(rendered.headers["x-api-key"]).toBeUndefined()
       expect(rendered.headers["x-extra"]).toBe("1")
-      const compiled = yield* LLMClient.compileHttpRequest(request)
+      const compiled = yield* compileHttpRequest(request)
       expect(loaded).toBe(1)
       expect(compiled.headers["x-api-key"]).toBe("secret")
       expect(rendered.url).toBe(compiled.url)

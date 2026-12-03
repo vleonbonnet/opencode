@@ -9,23 +9,41 @@ import { Wildcard } from "../util/wildcard.js"
 /** Actions whose resources are file paths. */
 export const pathActions = ["external_directory", "read", "edit"] as const
 
-/** macOS and Windows volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
-export function ignoresCase(action: string, resource?: string) {
-  if (!pathActions.some((item) => item === action)) return false
-  // Windows paths ignore case on any host: local server paths (`C:/…`, `//server/…`, `\\server\…`)
-  // and machine/local-prefixed paths (`win:C:/…`, `win:\\server\…`, `win://server/…`, `local:C:/…`).
-  return (
-    process.platform === "darwin" ||
-    process.platform === "win32" ||
-    (resource !== undefined && WINDOWS_PATH.test(resource))
-  )
+export interface EvaluateOptions {
+  /** Whether unprefixed and `local:` file paths in the current Location ignore case by default. */
+  readonly caseInsensitive?: boolean
+  /** Whether file paths on a paired machine ignore case by default, when known from its worker's hello. */
+  readonly machineCaseInsensitive?: (machine: string) => boolean | undefined
 }
 
-const WINDOWS_PATH = /^(?:[a-z][a-z0-9-]{1,62}:)?(?:[A-Za-z]:[\\/]|\/\/|\\\\)/
+/** macOS and Windows volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
+export function ignoresCase(action: string, resource?: string, options?: EvaluateOptions) {
+  if (!pathActions.some((item) => item === action)) return process.platform === "win32"
+  if (resource !== undefined) {
+    // Windows paths ignore case on any host: local server paths (`C:/…`, `//server/…`, `\\server\…`),
+    // machine/local-prefixed paths (`win:C:/…`, `win:\\server\…`, `win://server/…`, `local:C:/…`), and `wrk_…:C:/…`.
+    if (WINDOWS_PATH.test(resource)) return true
+    // POSIX workspace sandboxes (`wrk_…:/…`, after `WINDOWS_PATH` handled `wrk_…:C:/…`) are case-sensitive on every host.
+    if (WORKSPACE_RESOURCE.test(resource)) return false
+    const machine = MACHINE_RESOURCE.exec(resource)?.[1]
+    if (machine !== undefined && machine !== "local")
+      return (
+        options?.machineCaseInsensitive?.(machine) ??
+        options?.caseInsensitive ??
+        (process.platform === "darwin" || process.platform === "win32")
+      )
+  }
+  if (options?.caseInsensitive !== undefined) return options.caseInsensitive
+  return process.platform === "darwin" || process.platform === "win32"
+}
+
+const WORKSPACE_RESOURCE = /^wrk_[A-Za-z0-9_-]+:/
+const MACHINE_RESOURCE = /^([a-z][a-z0-9-]{1,62}):(?:\/(?!\/)|~|[A-Za-z]:[\\/]|\\|\*$)/
+const WINDOWS_PATH = /^(?:[a-z][a-z0-9-]{1,62}:|wrk_[A-Za-z0-9_-]+:)?(?:[A-Za-z]:[\\/]|\/\/|\\\\)/
 
 export function evaluate(action: string, resource: string, ...rulesets: Permission.Ruleset[]): Permission.Rule {
   return (
-    deciding(action, resource, ...rulesets) ?? {
+    deciding(action, resource, rulesets.flat()) ?? {
       action,
       resource: "*",
       effect: "ask",
@@ -35,11 +53,11 @@ export function evaluate(action: string, resource: string, ...rulesets: Permissi
 
 // The rule that decides ACTION on RESOURCE, the last one matching; none when no rule matches, and asking is the
 // default.
-export function deciding(action: string, resource: string, ...rulesets: Permission.Ruleset[]) {
-  const ignoreCase = ignoresCase(action, resource)
-  return rulesets
-    .flat()
-    .findLast((rule) => Wildcard.match(action, rule.action) && Wildcard.match(resource, rule.resource, ignoreCase))
+export function deciding(action: string, resource: string, rules: Permission.Ruleset, options?: EvaluateOptions) {
+  const ignoreCase = ignoresCase(action, resource, options)
+  return rules.findLast(
+    (rule) => Wildcard.match(action, rule.action) && Wildcard.match(resource, rule.resource, ignoreCase),
+  )
 }
 
 // The spellings of the resource at INDEX of a request: the resource, then its alternates.
@@ -49,33 +67,43 @@ export function spellings(input: Pick<Permission.Request, "resources" | "alterna
 
 // The rule that decides ACTION on a resource written as SPELLINGS: the latest rule in the merged order that matches
 // any of them, with the spelling it matched; none when no rule matches any, and asking is the default.
-export function decidingAny(action: string, spellings: readonly string[], ...rulesets: Permission.Ruleset[]) {
-  const rules = rulesets.flat()
+export function decidingAny(
+  action: string,
+  spellings: readonly string[],
+  rules: Permission.Ruleset,
+  options?: EvaluateOptions,
+) {
   for (let index = rules.length - 1; index >= 0; index--) {
     const rule = rules[index]
     if (!Wildcard.match(action, rule.action)) continue
-    const spelling = spellings.find((item) => Wildcard.match(item, rule.resource, ignoresCase(action, item)))
+    const spelling = spellings.find((item) => Wildcard.match(item, rule.resource, ignoresCase(action, item, options)))
     if (spelling !== undefined) return { rule, spelling }
   }
 }
 
 // The rule that decides ACTION on a resource written as SPELLINGS, with the spelling it matched: a spelling the rule
 // deciding it alone denies, else the latest rule matching any of them; none when no rule matches any.
-export function decidingResource(action: string, spellings: readonly string[], ...rulesets: Permission.Ruleset[]) {
+export function decidingResource(
+  action: string,
+  spellings: readonly string[],
+  rules: Permission.Ruleset,
+  options?: EvaluateOptions,
+) {
   for (const spelling of spellings) {
-    const rule = deciding(action, spelling, ...rulesets)
+    const rule = deciding(action, spelling, rules, options)
     if (rule?.effect === "deny") return { rule, spelling }
   }
-  return decidingAny(action, spellings, ...rulesets)
+  return decidingAny(action, spellings, rules, options)
 }
 
 // The first resource of a request RULES deny, with the rule and the spelling it denies.
 export function denial(
   input: Pick<Permission.Request, "action" | "resources" | "alternates">,
   rules: Permission.Ruleset,
+  options?: EvaluateOptions,
 ) {
   for (const [index, resource] of input.resources.entries()) {
-    const decided = decidingResource(input.action, spellings(input, index), rules)
+    const decided = decidingResource(input.action, spellings(input, index), rules, options)
     if (decided?.rule.effect === "deny") return { resource, ...decided }
   }
 }
@@ -88,46 +116,58 @@ export function reason(action: string, rule: Permission.Rule) {
 type Match = { rule: Permission.Rule; spelling: string }
 type Input = Pick<Permission.Request, "action" | "resources" | "alternates">
 
-export function policyMatch(policy: PermissionPolicy.Policy, action: string, names: readonly string[]): Match | undefined {
+export function policyMatch(
+  policy: PermissionPolicy.Policy,
+  action: string,
+  names: readonly string[],
+  options?: EvaluateOptions,
+): Match | undefined {
   switch (policy._tag) {
     case "rules":
-      return decidingAny(action, names, policy.rules)
+      return decidingAny(action, names, policy.rules, options)
     case "override":
-      return decidingAny(action, names, policy.next) ?? policyMatch(policy.base, action, names)
+      return decidingAny(action, names, policy.next, options) ?? policyMatch(policy.base, action, names, options)
     case "fallback": {
-      const primary = policyMatch(policy.base, action, names)
+      const primary = policyMatch(policy.base, action, names, options)
       if (primary && primary.rule.effect !== "ask") return primary
-      return policyMatch(policy.secondary, action, names) ?? primary
+      return policyMatch(policy.secondary, action, names, options) ?? primary
     }
   }
 }
 
-function matchResource(policy: PermissionPolicy.Policy, action: string, names: readonly string[]) {
-  if (policy._tag === "rules") return decidingResource(action, names, policy.rules)
+function matchResource(
+  policy: PermissionPolicy.Policy,
+  action: string,
+  names: readonly string[],
+  options?: EvaluateOptions,
+) {
+  if (policy._tag === "rules") return decidingResource(action, names, policy.rules, options)
   for (const name of names) {
-    const decision = policyMatch(policy, action, [name])
+    const decision = policyMatch(policy, action, [name], options)
     if (decision?.rule.effect === "deny") return decision
   }
-  return policyMatch(policy, action, names)
+  return policyMatch(policy, action, names, options)
 }
 
-export function reasons(input: Input, policies: ReadonlyArray<PermissionPolicy.Policy>) {
+export function reasons(input: Input, policies: ReadonlyArray<PermissionPolicy.Policy>, options?: EvaluateOptions) {
   return input.resources.flatMap((resource, index): Permission.Reason[] => {
     const names = spellings(input, index)
     for (const policy of policies) {
-      const decided = matchResource(policy, input.action, names)
+      const decided = matchResource(policy, input.action, names, options)
       if (!decided) return [{ resource }]
       if (decided.rule.effect === "ask")
-        return [{ resource, ...(decided.spelling === resource ? {} : { spelling: decided.spelling }), rule: decided.rule }]
+        return [
+          { resource, ...(decided.spelling === resource ? {} : { spelling: decided.spelling }), rule: decided.rule },
+        ]
     }
     return []
   })
 }
 
-export function assess(input: Input, policy: PermissionPolicy.Policy) {
+export function assess(input: Input, policy: PermissionPolicy.Policy, options?: EvaluateOptions) {
   let effect: Permission.Effect = "allow"
   for (const index of input.resources.keys()) {
-    const decided = matchResource(policy, input.action, spellings(input, index))
+    const decided = matchResource(policy, input.action, spellings(input, index), options)
     if (decided?.rule.effect === "deny") return { effect: "deny", denial: decided.rule } as const
     if (!decided || decided.rule.effect === "ask") effect = "ask"
   }

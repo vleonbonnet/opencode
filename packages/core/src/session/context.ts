@@ -207,7 +207,12 @@ const layer = Layer.effect(
       ])
       // What a delegator may not do is neither listed nor allowed for any agent of the Session.
       const ceilings = yield* permission.ceilings(session)
+      const mode = {
+        full: fullCodeMode && Tool.codeModeAvailable(policy, { exposure, ceilings }),
+        agents: codeModeAgents,
+      }
       const tools = yield* registry.snapshot(policy, {
+        mode,
         services,
         // `opencode://` reaches this server's own API, which a confined workspace environment must not.
         api: Context.make(
@@ -216,13 +221,9 @@ const layer = Layer.effect(
         ).pipe(Context.add(Location.Service, location)),
         exposure,
         ceilings,
-        ...(codeModeAgents ? { agents: Context.make(CodeModeAgents.Service, agentRunner) } : {}),
+        agents: Context.make(CodeModeAgents.Service, agentRunner),
         // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
-        tools: modelTools({
-          model: policyModel,
-          websearch: hasWebSearch,
-          fullCodeMode: fullCodeMode && Tool.codeModeAvailable(policy, { exposure, ceilings }),
-        }),
+        tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
       })
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
@@ -249,7 +250,11 @@ const layer = Layer.effect(
             ForkCodeModeCatalog.adapt(tools.codeModeCatalog),
             ForkCodeModeCatalog.signatureBudget,
           ),
-          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined),
+          CodeModeAgents.instructions(
+            codeModeAgents && tools.codeModeCatalog !== undefined,
+            // Every agent sharing the exposure gets the same guide; agent() still asks the acting agent's rules.
+            Tool.listed(policy, { exposure, ceilings }, "subagent"),
+          ),
           loaded.mcp,
           loaded.references,
           loaded.skills,

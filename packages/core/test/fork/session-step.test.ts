@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { ai, LanguageModel, LLMEvent } from "@opencode/ai/effect"
+import { ai, LanguageModel, StreamEvent } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -82,7 +82,7 @@ const oneToolCall = (
     yield* llm.push(
       TestLLM.complete(
         { reason: "tool-calls" },
-        LLMEvent.toolCall({ id: "call-test", name: options.name ?? "test", input: {} }),
+        StreamEvent.toolCall({ id: "call-test", name: options.name ?? "test", input: {} }),
       ),
     )
     const exit = yield* steps

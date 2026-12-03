@@ -60,13 +60,15 @@ export function denied(
   input: Pick<Permission.Request, "action" | "resources" | "alternates">,
   bounds: ReadonlyArray<PermissionPolicy.Policy>,
   ceilings: ReadonlyArray<Ceiling>,
+  options?: PermissionMatch.EvaluateOptions,
 ) {
   for (const [index, policy] of bounds.entries()) {
-    const { denial } = PermissionMatch.assess(input, policy)
+    const { denial } = PermissionMatch.assess(input, policy, options)
     if (!denial) continue
-    const message = index === 0
-      ? PermissionMatch.reason(input.action, denial)
-      : [delegatedDenial(input.action, ceilings[index - 1]), denial.message].filter(Boolean).join(" ")
+    const message =
+      index === 0
+        ? PermissionMatch.reason(input.action, denial)
+        : [delegatedDenial(input.action, ceilings[index - 1]), denial.message].filter(Boolean).join(" ")
     return { effect: "deny" as const, policy, message, reasons: [] }
   }
 }

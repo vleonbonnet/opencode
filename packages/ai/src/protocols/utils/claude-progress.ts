@@ -1,7 +1,7 @@
 import { Effect, Result } from "effect"
 import { Base64 } from "effect/encoding"
 import type { AIError } from "../../schema/index.js"
-import { LLMEvent, type ProviderMetadata } from "../../schema/index.js"
+import { StreamEvent, type ProviderMetadata } from "../../schema/index.js"
 
 /**
  * Fork: Claude 5 models can write a progress update before a tool call, a note for the user rather than reasoning.
@@ -62,28 +62,28 @@ const signature = (metadata: ProviderMetadata | undefined) =>
     .map((entry) => entry.signature)
     .find((value) => typeof value === "string")
 
-const progress = (event: LLMEvent) => {
+const progress = (event: StreamEvent) => {
   if (event.type !== "reasoning-end") return event
   const value = signature(event.providerMetadata)
   if (typeof value !== "string" || blockKind(value) !== PROGRESS) return event
-  return LLMEvent.reasoningEnd({ ...event, progress: true })
+  return StreamEvent.reasoningEnd({ ...event, progress: true })
 }
 
 /** EVENTS, with `progress` on the `reasoning-end` of each progress update. */
-export const mark = (events: ReadonlyArray<LLMEvent>) =>
+export const mark = (events: ReadonlyArray<StreamEvent>) =>
   events.some((event) => event.type === "reasoning-end") ? events.map(progress) : events
 
 /** A protocol's stream STEP that marks the progress updates it ends. */
 export const step =
   <State, Event>(
-    inner: (state: State, event: Event) => Effect.Effect<readonly [State, ReadonlyArray<LLMEvent>], AIError>,
+    inner: (state: State, event: Event) => Effect.Effect<readonly [State, ReadonlyArray<StreamEvent>], AIError>,
   ) =>
   (state: State, event: Event) =>
     inner(state, event).pipe(Effect.map(([next, events]) => [next, mark(events)] as const))
 
 /** A protocol's stream ONHALT that marks the progress updates it ends. */
 export const onHalt =
-  <State>(inner: (state: State) => Effect.Effect<ReadonlyArray<LLMEvent>, AIError>) =>
+  <State>(inner: (state: State) => Effect.Effect<ReadonlyArray<StreamEvent>, AIError>) =>
   (state: State) =>
     inner(state).pipe(Effect.map(mark))
 

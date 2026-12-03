@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { LanguageModel, LLMEvent, type LLMRequest, ToolFailure } from "@opencode/ai/effect"
+import { LanguageModel, StreamEvent, type LLMRequest, ToolFailure } from "@opencode/ai/effect"
 import { AnthropicMessages } from "@opencode/ai/protocols"
 import { compileHttpRequest } from "@opencode/ai/route"
 import { TestLLM } from "@opencode/ai/testing"
@@ -289,9 +289,9 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
       yield* s.admit("Call declined")
       yield* s.llm.push(
         TestLLM.toolCalls(
-          LLMEvent.toolCall({ id: "call-failed", name: "failed", input: {} }),
-          LLMEvent.toolCall({ id: "call-declined", name: "declined", input: {} }),
-          LLMEvent.toolCall({ id: "call-wrapped", name: "wrapped", input: {} }),
+          StreamEvent.toolCall({ id: "call-failed", name: "failed", input: {} }),
+          StreamEvent.toolCall({ id: "call-declined", name: "declined", input: {} }),
+          StreamEvent.toolCall({ id: "call-wrapped", name: "wrapped", input: {} }),
         ),
       )
       const exit = yield* s.resume.pipe(Effect.exit)
@@ -328,16 +328,16 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
         Effect.provide(permissionLayer({ assert: () => Effect.void })),
       )
       const reasoning = (id: string, text: string, progress?: true) => [
-        LLMEvent.reasoningStart({ id }),
-        LLMEvent.reasoningDelta({ id, text }),
-        LLMEvent.reasoningEnd({ id, ...(progress ? { progress } : {}) }),
+        StreamEvent.reasoningStart({ id }),
+        StreamEvent.reasoningDelta({ id, text }),
+        StreamEvent.reasoningEnd({ id, ...(progress ? { progress } : {}) }),
       ]
       yield* s.admit("Ask me")
       yield* s.llm.push(
         TestLLM.toolCalls(
           ...reasoning("reasoning-0", "Checking the thread."),
           ...reasoning("reasoning-1", "Claude writes: the answer is section 5.", true),
-          LLMEvent.toolCall({
+          StreamEvent.toolCall({
             id: "call-question",
             name: "question",
             input: { questions: [{ question: "Post it?", header: "Reply", options: [] }] },
@@ -527,7 +527,7 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
         Effect.forkScoped({ startImmediately: true }),
       )
 
-    const questionCall = LLMEvent.toolCall({ id: "call-question", name: "question", input: { questions } })
+    const questionCall = StreamEvent.toolCall({ id: "call-question", name: "question", input: { questions } })
 
     scenario("marks a Session that only waits on a question, until the user answers it", function* (s) {
       yield* registerToolPlugin(QuestionTool.Plugin).pipe(
@@ -561,7 +561,7 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
       const tools = yield* s.blockTools()
       yield* s.admit("Ask me while you echo")
       yield* s.llm.push(
-        TestLLM.toolCalls(questionCall, LLMEvent.toolCall({ id: "call-echo", name: "echo", input: { text: "slow" } })),
+        TestLLM.toolCalls(questionCall, StreamEvent.toolCall({ id: "call-echo", name: "echo", input: { text: "slow" } })),
         TestLLM.text("Using a.ts", "text-after"),
       )
       const asked = yield* nextForm(s)
@@ -612,7 +612,7 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
       )
       yield* s.admit("Ask me, then write")
       yield* s.llm.push(
-        TestLLM.toolCalls(questionCall, LLMEvent.toolCall({ id: "call-guarded", name: "guarded", input: {} })),
+        TestLLM.toolCalls(questionCall, StreamEvent.toolCall({ id: "call-guarded", name: "guarded", input: {} })),
       )
       const asked = yield* nextForm(s)
       const streamed = yield* nextStreamed(s)

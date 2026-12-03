@@ -3,10 +3,10 @@ export * as PermissionPolicy from "./policy.js"
 import type { Permission } from "@opencode/schema/permission"
 import { Wildcard } from "../util/wildcard.js"
 
-import { PermissionMatch } from "./match.js"
+import { type EvaluateOptions, PermissionMatch } from "./match.js"
 
 // Path matching lives in match.ts, shared with the shell policy bundle: port upstream changes there.
-export { ignoresCase, pathActions } from "./match.js"
+export { type EvaluateOptions, ignoresCase, pathActions } from "./match.js"
 
 /**
  * True when `pattern` matches every possible string under `Wildcard.match`:
@@ -52,13 +52,20 @@ export function fallback(base: Policy, secondary: Policy): Policy {
 }
 
 // Rule evaluation lives in match.ts so the same policy can decide alternate spellings and explain prompts.
-export function evaluate(policy: Policy, action: string, resource: string): Permission.Rule {
-  return PermissionMatch.policyMatch(policy, action, [resource])?.rule ?? { action, resource: "*", effect: "ask" }
+export function evaluate(policy: Policy, action: string, resource: string, options?: EvaluateOptions): Permission.Rule {
+  return (
+    PermissionMatch.policyMatch(policy, action, [resource], options)?.rule ?? { action, resource: "*", effect: "ask" }
+  )
 }
 
 /** Combines resource evaluations under the effect lattice (`deny > ask > allow`). */
-export function evaluateAll(policy: Policy, action: string, resources: ReadonlyArray<string>): Permission.Effect {
-  const effects = resources.map((resource) => evaluate(policy, action, resource).effect)
+export function evaluateAll(
+  policy: Policy,
+  action: string,
+  resources: ReadonlyArray<string>,
+  options?: EvaluateOptions,
+): Permission.Effect {
+  const effects = resources.map((resource) => evaluate(policy, action, resource, options).effect)
   if (effects.includes("deny")) return "deny"
   if (effects.includes("ask")) return "ask"
   return "allow"

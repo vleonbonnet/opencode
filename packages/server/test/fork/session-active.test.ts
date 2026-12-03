@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { Form } from "@opencode/core/form"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -10,9 +10,9 @@ import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Fiber, Layer, Option, Stream } from "effect"
-import { LanguageModel, LLMClient } from "../../../ai/src/effect"
+import { AI, LanguageModel } from "../../../ai/src/effect"
 import { OpenAIChat } from "../../../ai/src/protocols/openai-chat"
-import { TestLLM } from "../../../ai/src/testing"
+import { TestAI, TestLLM } from "../../../ai/src/testing"
 import { tempGlobalLayer } from "../../../core/test/fixture/global"
 import { tmpdirScoped } from "../../../core/test/fixture/tmpdir"
 import { it } from "../../../core/test/lib/effect"
@@ -45,7 +45,7 @@ it.live(
         {
           overrides: [
             Global.node.replace(tempGlobalLayer),
-            llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
+            aiClient.replace(Layer.succeed(AI.Service, TestAI.make(llm))),
             SessionRunnerModel.node.replace(
               Layer.succeed(SessionRunnerModel.Service, {
                 select: (session) =>

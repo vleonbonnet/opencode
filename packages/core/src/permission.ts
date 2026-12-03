@@ -2,11 +2,16 @@ export * as Permission from "./permission.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
-import { Context, Deferred, Effect, Layer, Schema, Scope } from "effect"
+import path from "node:path"
+import { Context, Deferred, Effect, Layer, Option, Schema, Scope } from "effect"
 import { Permission } from "@opencode/schema/permission"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
+import { Config } from "./config.js"
+import { Environment } from "./environment/index.js"
 import { Location } from "./location.js"
+import { Machines } from "./machine/machines.js"
+import { ManagedPolicy } from "./managed-policy.js"
 import { Agent } from "./agent.js"
 import { SessionErrors } from "./session/error.js"
 import { SessionSchema } from "./session/schema.js"
@@ -98,11 +103,34 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Permissi
 export type Error = BlockedError | CorrectedError
 
 // Rule matching lives in permission/match.ts, which the shell policy bundle shares: port upstream's changes there.
-export const pathActions = PermissionMatch.pathActions
-export const ignoresCase = PermissionMatch.ignoresCase
+export { type EvaluateOptions, ignoresCase, pathActions } from "./permission/policy.js"
 export const deciding = PermissionMatch.deciding
 export const spellings = PermissionMatch.spellings
 export const decidingAny = PermissionMatch.decidingAny
+
+/** Path case-sensitivity options for the enclosing Location and any paired machines. */
+export const evaluateOptions = Effect.gen(function* () {
+  const environment = Option.getOrUndefined(yield* Effect.serviceOption(Environment.Service))
+  const location = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+  const machines = Option.getOrUndefined(yield* Effect.serviceOption(Machines.Service))
+  const isServerLocation =
+    (!environment || environment.id === Environment.localID) && location?.workspaceID === undefined
+  const caseInsensitive =
+    environment && !environment.local
+      ? environment.path === path.win32
+      : location?.workspaceID !== undefined
+        ? false
+        : undefined
+  const machineCaseInsensitive =
+    isServerLocation && machines
+      ? (machine: string) => machines.caseInsensitive(Environment.ID.make(machine))
+      : undefined
+  if (caseInsensitive === undefined && machineCaseInsensitive === undefined) return undefined
+  return {
+    ...(caseInsensitive !== undefined ? { caseInsensitive } : {}),
+    ...(machineCaseInsensitive ? { machineCaseInsensitive } : {}),
+  } satisfies PermissionPolicy.EvaluateOptions
+})
 
 /**
  * What "Allow always" saves for a web URL: its site, so approving one page doesn't allow every URL. Rules match the URL
@@ -187,11 +215,13 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
+    const config = yield* Config.Service
     const location = yield* Location.Service
     const agents = yield* Agent.Service
     const sessions = yield* SessionStore.Service
     const saved = yield* PermissionSaved.Service
     const hooks = yield* PluginHooks.Service
+    const options = yield* evaluateOptions
     const pending = new Map<ID, Pending>()
     const parents = new Map<string, Tool.CallID>()
     let closed = false
@@ -277,13 +307,23 @@ const layer = Layer.effect(
     }
 
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
-      const { policy, ceilings, lineage } = yield* configured(input.sessionID, input.agent)
-      const bounds = [policy, ...ceilings.map((item) => PermissionPolicy.fromRules(item.rules))]
-      const denied = PermissionDelegation.denied(input, bounds, ceilings)
+      const statements = ManagedPolicy.statements(yield* config.entries())
+      const { policy: base, ceilings, lineage } = yield* configured(input.sessionID, input.agent)
+      const bounds = [base, ...ceilings.map((item) => PermissionPolicy.fromRules(item.rules))]
+      const denied = PermissionDelegation.denied(input, bounds, ceilings, options)
       if (denied) return denied
-      const saved = yield* savedPolicy(lineage)
-      const effective = bounds.map((bound) => PermissionPolicy.fallback(bound, saved))
-      const reasons = PermissionMatch.reasons(input, effective)
+      // A policy denying any spelling of a resource denies it.
+      const spelled = {
+        ...input,
+        resources: input.resources.flatMap((_, index) => PermissionMatch.spellings(input, index)),
+      }
+      const policy = ManagedPolicy.toolPolicy(statements, spelled, options)
+      if (policy?.effect === "deny")
+        return { effect: "deny" as const, message: policy.message, reasons: [], policy: base }
+      const saveDenied = ManagedPolicy.saveDenied(statements, spelled, options)
+      const saved = saveDenied ? undefined : yield* savedPolicy(lineage)
+      const effective = saved ? bounds.map((bound) => PermissionPolicy.fallback(bound, saved)) : bounds
+      const reasons = PermissionMatch.reasons(input, effective, options)
       const effect = reasons.length ? "ask" : "allow"
       const event = yield* hooks.trigger("permission", "evaluate", {
         sessionID: input.sessionID,
@@ -296,8 +336,19 @@ const layer = Layer.effect(
         effect,
       })
       const unattended = yield* Unattended
+      if (event.effect !== "deny" && policy?.effect === "ask") {
+        if (unattended === undefined)
+          return { effect: "ask" as const, message: event.message, reasons, policy: effective[0], required: true }
+        return {
+          effect: "deny" as const,
+          message: `Permission ${input.action} needs approval, and nobody is present to give it`,
+          reasons,
+          policy: effective[0],
+        }
+      }
+      const save = saveDenied ? undefined : input.save
       if (event.effect !== "ask" || unattended === undefined)
-        return { effect: event.effect, message: event.message, reasons, policy: effective[0] }
+        return { effect: event.effect, message: event.message, reasons, policy: effective[0], save }
       // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
       // rather than inheriting the pre-hook `allow` from `effective`.
       const settled =
@@ -306,7 +357,7 @@ const layer = Layer.effect(
           : [PermissionPolicy.fromRules(unattended)]
       if (
         (effect === "ask" || input.resources.length > 0) &&
-        settled.every((bound) => PermissionMatch.assess(input, bound).effect === "allow")
+        settled.every((bound) => PermissionMatch.assess(input, bound, options).effect === "allow")
       )
         return { effect: "allow" as const, reasons, policy: effective[0] }
       return {
@@ -328,15 +379,25 @@ const layer = Layer.effect(
         reason: result.message,
       })
 
-    function request(input: AssertInput, result: { message?: string; reasons: Permission.Reason[] }): Request {
+    function request(
+      input: AssertInput,
+      result: {
+        readonly message?: string
+        readonly reasons: Permission.Reason[]
+        readonly required?: boolean
+        readonly save?: readonly string[]
+      },
+    ): Request {
+      const base = input.metadata && withoutUndefined(input.metadata)
+      const metadata = result.required ? { ...base, required: true } : base
       return {
         id: input.id ?? ID.create(),
         sessionID: input.sessionID,
         action: input.action,
         resources: input.resources,
         ...(input.alternates ? { alternates: input.alternates } : {}),
-        save: input.save,
-        metadata: input.metadata && withoutUndefined(input.metadata),
+        save: result.save,
+        metadata,
         source: row(input.source),
         message: result.message,
         // None when the rules allow every resource and a plugin asks.
@@ -457,6 +518,7 @@ const layer = Layer.effect(
           if (input.reply !== "always" || !existing.request.save?.length) return
 
           for (const [id, item] of pending) {
+            if (item.request.metadata?.required === true) continue
             const result = yield* evaluateInput({ ...item.request, source: item.source, agent: item.agent }).pipe(
               Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
             )
@@ -509,5 +571,15 @@ function withoutUndefined(record: Record<string, unknown>): Record<string, unkno
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, Location.node, Agent.node, SessionStore.node, PermissionSaved.node, PluginHooks.node],
+  deps: [
+    Bus.node,
+    Config.node,
+    Environment.node,
+    Location.node,
+    Machines.node,
+    Agent.node,
+    SessionStore.node,
+    PermissionSaved.node,
+    PluginHooks.node,
+  ],
 })
