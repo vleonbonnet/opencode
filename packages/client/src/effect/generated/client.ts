@@ -279,6 +279,8 @@ import type {
   ExperimentalAutomationPauseOutput,
   ExperimentalAutomationResumeInput,
   ExperimentalAutomationResumeOutput,
+  ExperimentalAutomationRunInput,
+  ExperimentalAutomationRunOutput,
   ExperimentalAutomationDeleteInput,
   ExperimentalAutomationDeleteOutput,
   ExperimentalArtifactsProvidersInput,
@@ -1860,6 +1862,15 @@ const EndpointExperimentalAutomationResume =
       ),
     )
 
+const EndpointExperimentalAutomationRun =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationRunInput) =>
+    preserveEffect<ExperimentalAutomationRunOutput>()(
+      raw["automation.run"]({ params: { automationID: input["automationID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalAutomationDelete =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationDeleteInput) =>
     preserveEffect<ExperimentalAutomationDeleteOutput>()(
@@ -2130,6 +2141,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     get: EndpointExperimentalAutomationGet(raw),
     pause: EndpointExperimentalAutomationPause(raw),
     resume: EndpointExperimentalAutomationResume(raw),
+    run: EndpointExperimentalAutomationRun(raw),
     delete: EndpointExperimentalAutomationDelete(raw),
   },
   artifacts: {

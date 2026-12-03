@@ -33,8 +33,6 @@ import { McpConnection } from "./connection.js"
 import { McpResilience } from "./resilience.js"
 import { McpTarget } from "./target.js"
 
-import { McpRetry } from "./retry.js"
-
 export interface Input extends Omit<McpConnection.Input, "endpointLoads" | "shared"> {
   /**
    * Run once per start: what tells this connection apart from every other one to the same server (see `key`),
@@ -58,11 +56,11 @@ export interface Interface {
    * and every later start for that key skips straight to that.
    *
    * A refusal counts only when a connection like a Location's own gets through where the shared one did not.
-   * Otherwise, and for any other failure or a close, the connection stays shared: it retries on McpRetry's delays
-   * for every holder at once, and a start that finds it failed tries again right away.
+   * Otherwise, and for any other failure, the connection stays shared with its holders: the next start of any of
+   * them tries again for all of them, and each hears how it went.
    */
   readonly connection: (input: Input) => McpConnection.Connection
-  /** Prunes expired saved tool listings once for this pool. The caller decides whether resilience is enabled. */
+  /** Prunes expired saved tool listings once for this pool. */
   readonly maintenance: Effect.Effect<void>
   /** Serializes unshared remote endpoint handshakes across Locations on the same host. */
   readonly endpointLoads: KeyedMutex.KeyedMutex<string>
@@ -88,10 +86,7 @@ type LocalKey = Omit<McpConnection.Spec, "name" | "directory" | "target"> & {
   readonly cwd: string
 }
 
-export const key = (input: RemoteKey | LocalKey) => catalogKey(input)
-
-/** A saved catalog may use a local server's tools from another directory as a fallback until its first listing. */
-export const catalogKey = (input: RemoteKey | (Omit<LocalKey, "cwd"> & { readonly cwd?: string })) => {
+export const key = (input: RemoteKey | LocalKey) => {
   const spec = {
     clientInfo: input.clientInfo ?? null,
     skills: input.skills ?? false,
@@ -158,6 +153,7 @@ function fingerprint(secret: string | Readonly<Record<string, string>> | undefin
 interface Holder {
   readonly authProvider: Effect.Effect<AuthProvider | undefined>
   readonly elicitation: McpClient.ElicitationHandler["create"]
+  readonly closed: (failure: McpConnection.Failure, snapshot: McpConnection.Snapshot) => void
   readonly changed: (kind: McpConnection.Kind) => void
   // Fork: how the slot's later attempts went, told to a holder once it has seen how the one it joined went.
   readonly connected: (connection: McpConnection.Connection) => void
@@ -167,12 +163,11 @@ interface Holder {
   observing: boolean
 }
 
-// Fork: a failure of the shared connection, which it retries for all its holders when `retryable`, with what it had
-// listed when it closed.
+// Fork: a failed attempt of the shared connection. `answered` is true when the server was reached but refused or
+// broke the handshake.
 interface Failed {
   readonly failure: McpConnection.Failure
-  readonly retryable: boolean
-  readonly snapshot?: McpConnection.Snapshot
+  readonly answered: boolean
 }
 
 interface Slot {
@@ -181,7 +176,6 @@ interface Slot {
   readonly lock: Semaphore.Semaphore
   // What the Location that opened the slot connects to.
   readonly spec: McpConnection.Spec
-  readonly retry: McpRetry.Retrier
   // The attempt in flight, settled when it ends however it ends.
   attempt?: Deferred.Deferred<void>
   start?: Fiber.Fiber<void>
@@ -232,7 +226,6 @@ export const layer = Layer.effect(
         holders: new Set(),
         lock: Semaphore.makeUnsafe(1),
         spec,
-        retry: McpRetry.make({ server: spec.name, scope, attempt: Effect.suspend(() => begin(key, slot)) }),
         connected: false,
         unshared: false,
         connection: McpConnection.make({
@@ -265,9 +258,9 @@ export const layer = Layer.effect(
               slot.connected = true
               slot.failed = undefined
               notify(slot, (holder) => holder.connected(slot.connection))
-              return slot.retry.connected
+              return Effect.void
             }),
-            failed: (failure, answered, retryable) => fail(key, slot, { failure, retryable }, answered),
+            failed: (failure, answered) => fail(key, slot, { failure, answered }),
             legacy: (version) =>
               Effect.gen(function* () {
                 detach(key, slot)
@@ -279,21 +272,18 @@ export const layer = Layer.effect(
                 unshare(slot)
               }),
             settled: Effect.void,
-            // Stopped while it still counts as connected, so every holder hears its catalogs emptied. A refused
-            // credential is not retried, as a refused connect is not.
             closed: (failure) =>
               Effect.gen(function* () {
+                detach(key, slot)
+                const holders = Array.from(slot.holders)
+                slot.holders.clear()
                 const snapshot = {
                   tools: slot.connection.tools,
                   instructions: slot.connection.client?.instructions,
                   skills: slot.connection.skills,
                 }
                 yield* slot.connection.stop
-                slot.connected = false
-                const failed: Failed = { failure, retryable: failure.status === "failed", snapshot }
-                slot.failed = failed
-                notify(slot, (holder) => holder.failed(failed))
-                if (failed.retryable) yield* slot.retry.closed(failure.error)
+                for (const holder of holders) holder.closed(failure, snapshot)
               }),
             changed: (kind) =>
               Effect.sync(() => {
@@ -314,7 +304,7 @@ export const layer = Layer.effect(
         Effect.onError((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.void
-            : fail(key, slot, { failure: { status: "failed", error: String(Cause.squash(cause)) }, retryable: true }),
+            : fail(key, slot, { failure: { status: "failed", error: String(Cause.squash(cause)) }, answered: false }),
         ),
       )
 
@@ -334,10 +324,10 @@ export const layer = Layer.effect(
 
     // A server that answered but refused the pooled handshake, such as one that wants roots, may still accept the
     // Location's own connection. Only a connection like that getting through shows the refusal is about sharing.
-    // Otherwise the server failed for everyone, as one that is unreachable does, and the slot retries for them all.
-    const fail = (key: string, slot: Slot, failed: Failed, answered = false) =>
+    // Otherwise the server failed for everyone, as one that is unreachable does, and the slot stays theirs.
+    const fail = (key: string, slot: Slot, failed: Failed) =>
       Effect.gen(function* () {
-        if (answered && (yield* acceptsOwn(slot))) {
+        if (failed.answered && (yield* acceptsOwn(slot))) {
           detach(key, slot)
           unpoolable.set(key, "refused")
           yield* Effect.logWarning("mcp pool ignored: server refused the shared connection", {
@@ -348,7 +338,6 @@ export const layer = Layer.effect(
         }
         slot.failed = failed
         notify(slot, (holder) => holder.failed(failed))
-        yield* slot.retry.failed(failed.failure.error, failed.retryable)
       })
 
     // Connects once the way a Location's own connection would, declaring roots, and lets go again.
@@ -403,7 +392,6 @@ export const layer = Layer.effect(
         if (slot.holders.size > 0) return Effect.void
         detach(key, slot)
         return Effect.gen(function* () {
-          yield* slot.retry.reset
           if (slot.start) yield* Fiber.interrupt(slot.start)
           yield* slot.connection.stop.pipe(slot.lock.withPermit)
         })
@@ -420,18 +408,15 @@ export const layer = Layer.effect(
         (slot) => release(key, slot, holder),
       )
       // Started once a holder is registered: the attempt reads its OAuth provider from the holders. A start that
-      // finds the shared connection failed tries again now, instead of waiting for its retry.
-      if (!slot.connected && !slot.attempt) {
-        slot.start = run(begin(key, slot))
-        yield* slot.retry.reset
-      }
+      // finds the shared connection failed tries again for every holder.
+      if (!slot.connected && !slot.attempt) slot.start = run(begin(key, slot))
       if (slot.attempt) yield* Deferred.await(slot.attempt)
       holder.observing = true
       if (slot.unshared) return "private" as const
       if (slot.connected) return slot.connection
       const stopped: Failed = {
         failure: { status: "failed", error: "The shared connection stopped" },
-        retryable: false,
+        answered: false,
       }
       return slot.failed ?? stopped
     })
@@ -504,6 +489,7 @@ export const layer = Layer.effect(
           const holder: Holder = {
             authProvider: selected.authProvider,
             elicitation: elicit,
+            closed: (failure, snapshot) => current(holder, () => input.events.closed(failure, snapshot)),
             changed: (kind) => current(holder, () => input.events.changed(kind)),
             connected: (connection) =>
               current(holder, () =>
@@ -525,10 +511,7 @@ export const layer = Layer.effect(
               current(holder, () =>
                 Effect.suspend(() => {
                   mode = { _tag: "Joining", claim, holder }
-                  const retain = failed.snapshot && input.events.retain?.(failed.snapshot)
-                  return (retain ?? Effect.void).pipe(
-                    Effect.andThen(input.events.failed(failed.failure, false, failed.retryable)),
-                  )
+                  return input.events.failed(failed.failure, failed.answered)
                 }),
               ),
             unshared: () => current(holder, () => clear.pipe(Effect.andThen(alone(selected)))),
@@ -543,9 +526,9 @@ export const layer = Layer.effect(
             yield* clear
             return false
           }
-          // The claim stays: the shared connection retries for every holder and tells each how it went.
+          // The claim stays: the next start of any holder tries the shared connection again, and each hears how it went.
           if ("failure" in outcome) {
-            yield* input.events.failed(outcome.failure, false, outcome.retryable)
+            yield* input.events.failed(outcome.failure, outcome.answered)
             return true
           }
           const raw = outcome.client

@@ -18,10 +18,9 @@ import {
   type UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
-import { AnthropicMessages, OpenAIResponses } from "@opencode/ai/protocols"
+import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
 import { TestLLM, compileRequest } from "@opencode/ai/testing"
-import { RequestExecutor } from "@opencode/ai/route"
+import { RequestExecutor } from "@opencode/ai/internal"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -255,9 +254,12 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     skillBaselines: new Map<Agent.ID, string>(),
     authorizations: new Array<Tool.Context>(),
     executions: new Array<string>(),
+    settlements: new Array<{
+      readonly sessionID: Session.ID
+      readonly exit: Exit.Exit<void, SessionRunner.RunError>
+      readonly reason?: "user"
+    }>(),
     closedTransports: new Array<Session.ID>(),
-    // Sessions whose drain named a declined tool call as its stop, in call order.
-    declineReports: new Array<Session.ID>(),
     spans: new Array<Tracer.NativeSpan>(),
     blockTools: (count = 1) =>
       Effect.acquireRelease(
@@ -481,17 +483,27 @@ const layer = Layer.unwrap(
       SessionExecution.Service,
       Effect.gen(function* () {
         const sessionRunner = yield* SessionRunner.Service
-        function drain(sessionID: Session.ID, at: SessionRunner.Position): Effect.Effect<void, SessionRunner.RunError> {
+        function drain(
+          sessionID: Session.ID,
+          at: SessionRunner.Position,
+          stopReason: ((reason: "user") => Effect.Effect<void>) | undefined,
+        ): Effect.Effect<void, SessionRunner.RunError> {
           return sessionRunner
-            .drain({
-              sessionID,
-              at,
-              reportDeclined: () => Effect.sync(() => void state.declineReports.push(sessionID)),
-            })
-            .pipe(Effect.flatMap((result) => (result._tag === "Complete" ? Effect.void : drain(sessionID, result.at))))
+            .drain({ sessionID, at, stopReason })
+            .pipe(
+              Effect.flatMap((result) =>
+                result._tag === "Complete" ? Effect.void : drain(sessionID, result.at, stopReason),
+              ),
+            )
         }
-        const coordinator = yield* SessionRunCoordinator.make<Session.ID, SessionRunner.RunError>({
-          drain: (sessionID, force) => drain(sessionID, { _tag: "Fresh", forced: force }),
+        let coordinator: SessionRunCoordinator.Coordinator<Session.ID, SessionRunner.RunError, "user">
+        coordinator = yield* SessionRunCoordinator.make<Session.ID, SessionRunner.RunError, "user">({
+          drain: (sessionID, force) =>
+            drain(sessionID, { _tag: "Fresh", forced: force }, (reason) =>
+              coordinator.interrupt(sessionID, reason).pipe(Effect.asVoid),
+            ),
+          settled: (sessionID, exit, reason) =>
+            Effect.sync(() => void state.settlements.push({ sessionID, exit, reason })),
         })
         return SessionExecution.Service.of({
           active: coordinator.active,
@@ -5801,7 +5813,7 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
-  scenario("interrupts runner continuation on a decline after settling an ordinary tool error", function* (s) {
+  scenario("settles a decline as the user's stop after an ordinary tool error", function* (s) {
     const registry = yield* Tool.Service
     yield* transformTools(
       registry,
@@ -5843,8 +5855,13 @@ describe("SessionRunnerLLM", () => {
 
     const exit = yield* s.resume.pipe(Effect.exit)
 
+    // The step still stops, but it records the user's stop first: the execution settles as an
+    // interruption the user caused rather than a shutdown the next server would resume.
     expect(exit._tag).toBe("Failure")
     if (exit._tag === "Failure") expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    expect(s.settlements.find((settlement) => settlement.sessionID === sessionID)?.reason).toBe("user")
+    const execution = yield* SessionExecution.Service
+    expect(yield* execution.isActive(sessionID)).toBe(false)
     expect(s.requests).toHaveLength(1)
     expect(yield* s.context).toMatchObject([
       Expected.user("Call declined"),
@@ -5854,6 +5871,43 @@ describe("SessionRunnerLLM", () => {
           { id: "call-declined" },
           { error: { type: "aborted", message: "The user declined this tool call" } },
         ),
+        // The decline stops the sibling that was still running, so its wrapped decline settles as interrupted.
+        Expected.failedTool(
+          { id: "call-wrapped" },
+          { error: { type: "aborted", message: "Tool execution interrupted" } },
+        ),
+      ]),
+    ])
+  })
+
+  scenario("settles a decline a tool error wraps", function* (s) {
+    const registry = yield* Tool.Service
+    yield* transformTools(
+      registry,
+      {
+        wrapped: {
+          name: "wrapped",
+          description: "Fail with a decline attached to a tool error",
+          input: Schema.Struct({}),
+          output: Schema.Struct({}),
+          execute: () =>
+            Effect.fail(new Tool.Error({ message: "Wrapped decline", error: new Permission.DeclinedError() })),
+        },
+      },
+      { codemode: false },
+    )
+    yield* s.admit("Call wrapped")
+
+    yield* s.llm.push(TestLLM.toolCall("call-wrapped", "wrapped", {}))
+
+    const exit = yield* s.resume.pipe(Effect.exit)
+
+    expect(exit._tag).toBe("Failure")
+    if (exit._tag === "Failure") expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    expect(s.requests).toHaveLength(1)
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Call wrapped"),
+      Expected.assistant({}, [
         Expected.failedTool(
           { id: "call-wrapped" },
           { error: { type: "aborted", message: "The user declined this tool call" } },

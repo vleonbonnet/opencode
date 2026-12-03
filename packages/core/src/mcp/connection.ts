@@ -10,8 +10,6 @@ import type { McpClient } from "./client.js"
 import { McpError } from "./errors.js"
 import type { McpTarget } from "./target.js"
 
-import { McpRetry } from "./retry.js"
-
 export type Failure = Extract<Mcp.Status, { readonly status: "failed" | "needs_auth" }>
 
 /** The catalogs a server can change, in the order a teardown announces them. */
@@ -33,11 +31,8 @@ export interface Events {
   readonly connecting: Effect.Effect<void>
   /** The attempt connected and listed its tools. */
   readonly connected: Effect.Effect<void>
-  /**
-   * `answered` is true when the server was reached but refused or broke the handshake. `retryable` is false when the
-   * failure can't pass without a config or credential change.
-   */
-  readonly failed: (failure: Failure, answered: boolean, retryable: boolean) => Effect.Effect<void>
+  /** `answered` is true when the server was reached but refused or broke the handshake. */
+  readonly failed: (failure: Failure, answered: boolean) => Effect.Effect<void>
   /** The attempt ended, however it ended. */
   readonly settled: Effect.Effect<void>
   /**
@@ -123,8 +118,8 @@ export interface Connection {
   readonly start: Effect.Effect<void>
   readonly stop: Effect.Effect<void>
   /**
-   * Runs a request against `client` and, if that request observed a session expiry, reconnects and
-   * runs it once more against the replacement. Any other failure passes through.
+   * Runs a request against `client` and, if that request observed a session expiry or was cut off by the
+   * reconnect after one, reconnects and runs it once more against the replacement. Any other failure passes through.
    */
   readonly recovering: <A, E extends Error>(
     client: McpClient.Connection,
@@ -157,7 +152,7 @@ export const invalid = (events: Events, error: McpError.InvalidConfigError): Con
   prompts: undefined,
   skills: undefined,
   start: events.connecting.pipe(
-    Effect.andThen(events.failed({ status: "failed", error: error.message }, false, false)),
+    Effect.andThen(events.failed({ status: "failed", error: error.message }, false)),
     Effect.ensuring(events.settled),
   ),
   stop: Effect.void,
@@ -182,15 +177,6 @@ export function make(input: Input): Connection {
     const live = current()
     if (live?.client === client) state = { ...live, ...catalogs }
   }
-  // A retry first tears down whatever a close left behind. It doesn't announce itself, so the owner keeps reporting
-  // the failure until the retry connects.
-  const retry = input.retry
-    ? McpRetry.make({
-        server: input.spec.name,
-        scope: input.scope,
-        attempt: Effect.suspend(() => stop.pipe(Effect.andThen(start), input.lock)),
-      })
-    : McpRetry.disabled
 
   // Runs a connection callback under the lock, dropping it if the connection is no longer the live
   // client, so late SDK callbacks cannot commit obsolete state.
@@ -249,7 +235,7 @@ export function make(input: Input): Connection {
       )
     return attempt(client).pipe(
       Effect.catchIf(
-        (error) => error instanceof McpError.SessionExpiredError,
+        (error) => error instanceof McpError.SessionExpiredError || error instanceof McpError.RequestInterruptedError,
         (error) =>
           recover(client).pipe(
             Effect.flatMap(() => {
@@ -263,9 +249,7 @@ export function make(input: Input): Connection {
 
   const watch = (client: McpClient.Connection) => {
     const live = whenLive(client)
-    client.onClose((reason) =>
-      live(input.events.closed({ status: "failed", error: reason }).pipe(Effect.andThen(retry.closed(reason)))),
-    )
+    client.onClose((reason) => live(input.events.closed({ status: "failed", error: reason })))
     // Background refreshes (list-changed) can observe the expiry too; they do not retry, so
     // reconnect here for them. Foreground calls reconnect through `recovering`.
     client.onSessionExpired(() => input.fork(recover(client)))
@@ -277,7 +261,7 @@ export function make(input: Input): Connection {
 
   const start: Effect.Effect<void> = Effect.suspend(() =>
     Effect.gen(function* () {
-      if (!retry.retrying) yield* input.events.connecting
+      yield* input.events.connecting
       const target = input.spec.target
       // The attempt owns its scope until a connection takes it over, and closes it on any other exit, interruption
       // included, before the outcome is reported.
@@ -335,17 +319,12 @@ export function make(input: Input): Connection {
       ).pipe(Effect.exit)
       if (Exit.isFailure(result)) {
         const error = Cause.squash(result.cause)
-        const retryable =
-          !(error instanceof McpError.NeedsAuthError) &&
-          !(error instanceof McpError.ConnectError && error.lasting === true)
-        yield* input.events.failed(
+        return yield* input.events.failed(
           error instanceof McpError.NeedsAuthError
             ? { status: "needs_auth", error: error.message }
             : { status: "failed", error: error instanceof Error ? error.message : String(error) },
           error instanceof McpError.ConnectError && error.answered === true,
-          retryable,
         )
-        return yield* retry.failed(error instanceof Error ? error.message : String(error), retryable)
       }
       const opened = result.value
       switch (opened._tag) {
@@ -353,7 +332,6 @@ export function make(input: Input): Connection {
           return yield* input.events.legacy?.(opened.client.protocolVersion) ?? Effect.void
         case "Listed":
           yield* input.events.connected
-          yield* retry.connected
           whenLive(opened.client)(refreshPrompts(opened.client))
           whenLive(opened.client)(refreshSkills(opened.client))
           return
@@ -391,24 +369,9 @@ export function make(input: Input): Connection {
     get skills() {
       return current()?.skills
     },
-    start: retry.reset.pipe(Effect.andThen(start)),
-    stop: retry.reset.pipe(Effect.andThen(stop)),
+    start,
+    stop,
     recovering,
     catalog: (client) => recovering(client, readCatalog),
   }
-}
-
-// Fork: a shared connection that closed keeps its holders, which retry together, so it hands each what it had listed.
-export interface Events {
-  /** Shared connections only: what the connection had listed when it closed, reported before the failure. */
-  readonly retain?: (snapshot: Snapshot) => Effect.Effect<void>
-}
-
-// Fork: a connection that retries on its own.
-export interface Input {
-  /**
-   * Retries a failed or closed connection on McpRetry's delays until it connects, starts again or stops. Off for a
-   * connection whose owner retries it.
-   */
-  readonly retry?: boolean
 }

@@ -45,9 +45,9 @@ export const forkTests = ({ it, seedSessions, claims, buildExecution }: Harness)
         const context = yield* buildExecution(scope, (input) =>
           Effect.suspend(() => {
             drained.push(input.sessionID)
-            const report = input.reportDeclined ?? (() => Effect.void)
+            const report = input.stopReason ?? (() => Effect.void)
             return Deferred.succeed(draining, undefined).pipe(
-              Effect.andThen(report()),
+              Effect.andThen(report("user")),
               Effect.andThen(Effect.interrupt),
             )
           }),

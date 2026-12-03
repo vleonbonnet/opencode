@@ -88,7 +88,7 @@ export const make = Effect.gen(function* () {
   const ask = Effect.fn("SessionPendingInteraction.ask")(function* (input: {
     readonly sessionID: SessionSchema.ID
     readonly interruption?: () => Interruption
-    readonly reportDeclined?: () => Effect.Effect<void>
+    readonly stopReason?: (reason: "user") => Effect.Effect<void>
   }) {
     const message = yield* lastAssistant(input.sessionID)
     const calls = (message?.content ?? []).filter(
@@ -168,7 +168,7 @@ export const make = Effect.gen(function* () {
     )
     if (outcomes.includes("held")) return true
     if (outcomes.includes("declined")) {
-      if (input.reportDeclined) yield* input.reportDeclined()
+      if (input.stopReason) yield* input.stopReason("user")
       return yield* Effect.interrupt
     }
     return false

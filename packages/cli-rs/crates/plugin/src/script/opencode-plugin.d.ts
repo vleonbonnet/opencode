@@ -1451,7 +1451,6 @@ declare module "opencode:plugin" {
       home_memory?: boolean
       project_overlay?: boolean
       opencode_api?: boolean
-      mcp_resilience?: boolean
       mcp_skills?: boolean
       compaction_jobs?: boolean
       sqlite_fts?: boolean
@@ -2564,6 +2563,7 @@ declare module "opencode:plugin" {
     supportsPromptCacheKey?: boolean
     streamUsage?: boolean
     cacheFormat?: ModelCacheFormat
+    requireSignature?: boolean
     supportsThinkingBlockBinding?: boolean
     supportsEffortUpdates?: boolean
     supportsSystemUpdates?: boolean
@@ -2942,6 +2942,7 @@ declare module "opencode:plugin" {
     supportsPromptCacheKey?: boolean
     streamUsage?: boolean
     cacheFormat?: ModelCacheFormat
+    requireSignature?: boolean
     mediaInput?: ModelMediaInput
   }
 

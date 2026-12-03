@@ -53,14 +53,10 @@ export interface Interface {
     readonly at?: Position
     /** "steer" settles the active intent without promoting queued next-turn work. */
     readonly promotable?: Promotable
-    /**
-     * Reports that the drain is stopping because the user declined a tool call. The drain interrupts
-     * its own fiber, so it names the stop here; the execution layer then settles a deliberate stop
-     * that releases its claim instead of resuming the turn at the next server start.
-     */
-    readonly reportDeclined?: () => Effect.Effect<void>
     /** Why the execution is being interrupted, once it is: `"user"` when someone stopped it. */
     readonly interruption?: () => "user" | "shutdown" | undefined
+    /** Records that the drain is about to stop itself deliberately, e.g. because the user declined a tool call. */
+    readonly stopReason?: (reason: "user") => Effect.Effect<void>
   }) => Effect.Effect<DrainResult, RunError>
 }
 

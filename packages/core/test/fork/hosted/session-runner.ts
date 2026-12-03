@@ -33,7 +33,7 @@ import { host } from "../../plugin/host"
 // oxlint-disable-next-line typescript-eslint/no-explicit-any
 type Provided = any
 
-/** What these scenarios use of the upstream runner scenario, with the Sessions whose drain named a declined call. */
+/** What these scenarios use of the upstream runner scenario. */
 export interface Scenario {
   readonly llm: {
     readonly push: (...responses: ReadonlyArray<Provided>) => Effect.Effect<void>
@@ -46,7 +46,8 @@ export interface Scenario {
   readonly requests: ReadonlyArray<LLMRequest>
   readonly context: Effect.Effect<ReadonlyArray<unknown>, unknown, unknown>
   readonly bus: Bus.Interface
-  readonly declineReports: ReadonlyArray<Session.ID>
+  /** Each settled execution, with "user" when the user stopped it, as a declined call does. */
+  readonly settlements: ReadonlyArray<{ readonly sessionID: Session.ID; readonly reason?: "user" }>
   /** The model the Session's requests resolve to; a scenario may replace it. */
   currentModel: LanguageModel
   readonly session: Provided
@@ -204,7 +205,7 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
             const exit = yield* s.resume.pipe(Effect.exit)
             expect(executed).toBe(false)
             expect(s.requests).toHaveLength(outcome === "decline" ? 1 : 2)
-            expect(s.declineReports).toEqual(outcome === "decline" ? [sessionID] : [])
+            expect(userStops(s)).toEqual(outcome === "decline" ? [sessionID] : [])
             if (outcome === "decline") {
               expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
               expect(yield* s.context).toMatchObject([
@@ -250,7 +251,7 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
         const exit = yield* s.resume.pipe(Effect.exit)
         expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
         expect(s.requests).toHaveLength(1)
-        expect(s.declineReports).toEqual([sessionID])
+        expect(userStops(s)).toEqual([sessionID])
       })
     }
 
@@ -296,7 +297,7 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
       )
       const exit = yield* s.resume.pipe(Effect.exit)
       expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
-      expect(s.declineReports).toEqual([sessionID])
+      expect(userStops(s)).toEqual([sessionID])
     })
 
     scenario("names a dismissed question as the user's stop", function* (s) {
@@ -319,7 +320,7 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
       const run = yield* s.resume.pipe(Effect.exit, Effect.forkChild)
       const exit = yield* Fiber.join(run)
       expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
-      expect(s.declineReports).toEqual([sessionID])
+      expect(userStops(s)).toEqual([sessionID])
     })
 
     scenario("keeps a progress update's mark and refuses a question that only it explained", function* (s) {
@@ -499,7 +500,7 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
       yield* forms.cancel((yield* Fiber.join(again)).id)
       const exit = yield* Fiber.join(resumed)
       expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
-      expect(s.declineReports).toEqual([sessionID])
+      expect(userStops(s)).toEqual([sessionID])
       expect(s.requests).toHaveLength(1)
       expect((yield* s.context).slice(0, 2)).toMatchObject([
         Expected.user("Ask me"),
@@ -795,3 +796,7 @@ const guarded = {
       .pipe(Effect.orDie)
   }),
 }
+
+// The Sessions whose execution settled as the user's stop, in order.
+const userStops = (s: Scenario) =>
+  s.settlements.filter((settlement) => settlement.reason === "user").map((settlement) => settlement.sessionID)
