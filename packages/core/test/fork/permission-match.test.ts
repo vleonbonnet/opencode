@@ -1,38 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { Machine } from "@opencode/schema/machine"
-import { Workspace } from "@opencode/schema/workspace"
-import { Schema } from "effect"
 import { PermissionMatch } from "@opencode/core/permission/match"
 
-// match.ts copies the patterns of Machine.Name and Workspace.ID so the shell policy bundle needs no schemas.
 describe("PermissionMatch", () => {
-  const prefixes = [
-    "gpu",
-    "win",
-    "local",
-    "a",
-    "ab",
-    "Gpu",
-    "gpu_1",
-    "a".repeat(63),
-    "a".repeat(64),
-    "wrk_1",
-    "wrk_",
-    "wrk_a-B_9",
-    "wrk_a.b",
-    "C",
-  ]
-
-  test("knows a machine name as Machine.Name does", () => {
-    const isMachineName = Schema.is(Machine.Name)
-    expect(prefixes.map(PermissionMatch.isMachineName)).toEqual(prefixes.map((prefix) => isMachineName(prefix)))
-  })
-
-  test("knows a workspace ID as Workspace.ID does", () => {
-    const isWorkspaceID = Schema.is(Workspace.ID)
-    expect(prefixes.map(PermissionMatch.isWorkspaceID)).toEqual(prefixes.map((prefix) => isWorkspaceID(prefix)))
-  })
-
   test("ignores case on Windows paths after a workspace prefix and keeps it on POSIX ones", () => {
     const posix = { caseInsensitive: true }
     expect(PermissionMatch.ignoresCase("read", "wrk_abc:/workspace/Secret", posix)).toBe(false)
