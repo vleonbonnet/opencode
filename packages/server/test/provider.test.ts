@@ -7,6 +7,8 @@ import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { createRoutes } from "../src/routes"
 
+import { withShortPluginWait } from "./fork/lib/readiness"
+
 it.live(
   "catalog reads answer while plugins are still activating",
   () =>
@@ -15,7 +17,7 @@ it.live(
       const started = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
       const context = yield* Layer.build(
-        createRoutes({
+        withShortPluginWait(createRoutes, {
           password: "secret",
           database: { path: ":memory:" },
           models: { fetch: false },

@@ -5,12 +5,15 @@ import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
 import { response } from "../location"
 
+import { PluginReadiness } from "@opencode/core/plugin/readiness"
+
 export const ProviderHandler = HttpApiBuilder.group(Api, "server.provider", (handlers) =>
   Effect.gen(function* () {
     return handlers
       .handle(
         "provider.list",
         Effect.fnUntraced(function* () {
+          yield* PluginReadiness.wait
           const providers = yield* Provider.Service
           return yield* response(providers.available())
         }),
@@ -18,6 +21,7 @@ export const ProviderHandler = HttpApiBuilder.group(Api, "server.provider", (han
       .handle(
         "provider.get",
         Effect.fnUntraced(function* (ctx) {
+          yield* PluginReadiness.wait
           const providers = yield* Provider.Service
           const provider = yield* providers.get(ctx.params.providerID)
           if (!provider)

@@ -58,6 +58,8 @@ import { Tool } from "./tool.js"
 import { ToolOutput } from "./tool-output.js"
 import { Vcs } from "./vcs.js"
 
+import { PluginReadiness } from "./plugin/readiness.js"
+
 export * as Instance from "./instance.js"
 export { Service, node, type Interface } from "./instance/service.js"
 
@@ -84,6 +86,7 @@ const nodes = [
   PluginHooks.node,
   InstancePlugins.node,
   PluginSupervisor.node,
+  PluginReadiness.node,
   WorktreeStrategies.node,
   FileSystemSearch.node,
   FileSystem.node,
