@@ -13,6 +13,8 @@ import { PluginHost } from "./plugin/host.js"
 import { type Failure, type Generation, Service } from "./plugin/service.js"
 import { State } from "./state.js"
 
+import { PluginLoading } from "./plugin/loading.js"
+
 export { awaitActivation, type Failure, type Generation, type Interface, Service } from "./plugin/service.js"
 
 const layer = Layer.effect(
@@ -88,6 +90,7 @@ const layer = Layer.effect(
           ),
         ),
         Effect.withSpan("Plugin.load", { attributes: { "plugin.id": plugin.id } }),
+        PluginLoading.track(plugin.id),
         Effect.onExit((exit) =>
           Exit.isFailure(exit) && !activation.failure ? Scope.close(activation.scope, exit) : Effect.void,
         ),
