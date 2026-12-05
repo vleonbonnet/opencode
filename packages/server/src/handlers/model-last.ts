@@ -1,12 +1,15 @@
 import { Model } from "@opencode/core/model"
 import { ModelLast } from "@opencode/core/model-last"
+import { PluginReadiness } from "@opencode/core/plugin/readiness"
 import { Provider } from "@opencode/core/provider"
 import { InvalidRequestError, ModelNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import { Effect } from "effect"
 import { response } from "../location"
 
 // Fork: the Location's last model, with the variant to run it with; null when the Location runs none.
+// Both routes wait for the Location's plugins, which enable the providers the rule reads, as the catalog reads do.
 const current = Effect.gen(function* () {
+  yield* PluginReadiness.wait
   const models = yield* Model.Service
   const last = yield* ModelLast.Service
   const model = yield* models.default()
@@ -19,6 +22,7 @@ export const get = () => response(current)
 
 export const set = (pick: { readonly providerID: string; readonly id: string; readonly variant?: string }) =>
   Effect.gen(function* () {
+    yield* PluginReadiness.wait
     const last = yield* ModelLast.Service
     const ref = Model.Ref.make({
       providerID: Provider.ID.make(pick.providerID),

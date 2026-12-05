@@ -85,14 +85,21 @@ it.live(
       const app = yield* boot()
       yield* app.sdk.register(lateProvider("late", Effect.sleep("300 millis")))
       yield* app.create
-      const [models, providers, provider, fallback] = yield* Effect.all(
-        [app.get("/api/model"), app.get("/api/provider"), app.get("/api/provider/late"), app.get("/api/model/default")],
+      const [models, providers, provider, fallback, last] = yield* Effect.all(
+        [
+          app.get("/api/model"),
+          app.get("/api/provider"),
+          app.get("/api/provider/late"),
+          app.get("/api/model/default"),
+          app.get("/api/experimental/model/last"),
+        ],
         { concurrency: "unbounded" },
       )
       expect(ids(models.body)).toContain("late/chat")
       expect(ids(providers.body)).toContain("late")
       expect(provider.status).toBe(200)
       expect(fallback.body.data).toMatchObject({ providerID: "late", id: "chat" })
+      expect(last.body.data).toEqual({ providerID: "late", id: "chat" })
     }),
   15_000,
 )
