@@ -28,6 +28,8 @@ import { usePermission } from "./permission"
 import { useLocation } from "./location"
 import { parse } from "../util/model"
 
+import { createLastModel } from "./last-model"
+
 export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
   name: "Local",
   init: () => {
@@ -217,6 +219,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           : { providerID: configured.providerID, modelID: configured.model, variant: configured.variant }
       })
 
+      const lastModel = createLastModel({ repository, preferences, configured: configuredModel, models })
+
       const fallbackModel = createMemo(() => {
         if (args.model) {
           const { providerID, modelID } = parse(args.model)
@@ -230,6 +234,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
         const configured = configuredModel()
         if (configured && isModelValid(configured)) return configured
+        if (lastModel.supported()) return lastModel.fallback()
 
         for (const item of preferences.recent) {
           if (isModelValid(item)) {
@@ -295,7 +300,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
               : undefined) ??
             (fallback?.providerID === model.providerID && fallback.modelID === model.modelID
               ? fallback.variant
-              : undefined),
+              : undefined) ??
+            lastModel.variant(model),
         )
         const info = findModel(target)
         return {
