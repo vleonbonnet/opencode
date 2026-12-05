@@ -5,6 +5,8 @@ import { formValidateValue } from "@opencode/tui/util/form"
 import type { FormAnswer, FormField, FormFields } from "@opencode/client"
 import { openUrl, prompt, requireInteractive } from "../../../ui/prompt"
 
+import { ForkFormBody } from "./fork-form-body"
+
 const skip = Symbol("skip")
 const custom = Symbol("custom")
 const decodeAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(Form.Value))
@@ -68,6 +70,7 @@ export const secret = Effect.fn("cli.auth.secret")(function* (message: string) {
 const answerField = Effect.fn("cli.auth.form.field")(function* (field: FormField) {
   yield* requireInteractive("Authentication form input requires an interactive terminal")
   const message = field.title ?? field.key
+  ForkFormBody.show(field)
   if (field.description) log.info(field.description)
   if (field.type === "external") {
     log.info(field.url)
