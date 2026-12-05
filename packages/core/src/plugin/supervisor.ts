@@ -14,6 +14,8 @@ import { SdkPlugins } from "./sdk.js"
 import { PluginUpdate } from "./update.js"
 import { Watcher } from "../filesystem/watcher.js"
 
+import { PluginLoading } from "./loading.js"
+
 const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
   modules: Effect.Success<ReturnType<typeof PluginModule.make>>,
   pre: readonly Plugin.Generation[],
@@ -52,6 +54,7 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
     }
 
     const plugin = yield* modules.load(operation, { install }).pipe(
+      PluginLoading.track(operation.target),
       Effect.catchCause((cause) => {
         const ref = `err_${crypto.randomUUID().slice(0, 8)}`
         const error = Cause.squash(cause)
@@ -275,6 +278,7 @@ export const layer = Layer.effectDiscard(
 
 const nodeDeps = [
   Plugin.node,
+  PluginLoading.node,
   SdkPlugins.node,
   InstancePlugins.node,
   ConfigPluginSource.node,
