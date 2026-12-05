@@ -9,6 +9,8 @@ import { Location } from "./location.js"
 import { freeze } from "immer"
 import { AISDKNative } from "./aisdk-native.js"
 
+import { ModelLast } from "./model-last.js"
+
 export const ID = Model.ID
 export type ID = typeof ID.Type
 
@@ -97,6 +99,7 @@ const layer = Layer.effect(
     const providers = yield* Provider.Service
     const bus = yield* Bus.Service
     const location = yield* Location.Service
+    const last = yield* ModelLast.Service
     const disableFree = ["1", "true"].includes(process.env.OPENCODE_DISABLE_FREE_MODELS?.toLowerCase() ?? "")
     let input: Provider.Snapshot | undefined
     const state: State.Interface<Data, Editor> = State.create<Data, Editor>({
@@ -262,6 +265,7 @@ const layer = Layer.effect(
         return cached
       }
     })
+    last.bind(read, supportsText)
     const prepare = providers.snapshot().pipe(
       Effect.tap((current) =>
         Effect.sync(() => {
@@ -309,9 +313,7 @@ const layer = Layer.effect(
       ),
       default: Effect.fn("Model.default")(function* () {
         const value = yield* read()
-        const requested = value.data.defaultModel
-        const model = requested && value.byProvider.get(requested.providerID)?.get(requested.modelID)
-        return model?.enabled ? model : value.available.find(supportsText)
+        return (yield* last.select(value)).model
       }),
       small: Effect.fn("Model.small")(function* (providerID) {
         const value = yield* read()
@@ -330,7 +332,11 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [Provider.node, Bus.node, Location.node] })
+export const node = makeLocationNode({
+  service: Service,
+  layer,
+  deps: [Provider.node, ModelLast.node, Bus.node, Location.node],
+})
 
 // Signed out, only free OpenCode models are enabled. Clients default to the first available model, so keep
 // these free models ahead of each new free launch instead of letting release order pick the default.

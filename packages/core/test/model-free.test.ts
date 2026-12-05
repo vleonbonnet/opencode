@@ -59,7 +59,8 @@ for (const flag of [undefined, "1"]) {
           const disabled = flag === "1" || flag === "true"
           expect((yield* models.all()).map((model) => model.id)).toEqual(disabled ? [paid, local] : [free, paid, local])
           expect(yield* models.available()).toEqual(yield* models.all())
-          expect((yield* models.default())?.id).toBe(disabled ? paid : free)
+          // Fork: a configured default the catalog lacks leaves no default (ModelLast), not the newest model.
+          expect((yield* models.default())?.id).toBe(disabled ? undefined : free)
           expect((yield* models.get(providerID, free))?.id).toBe(disabled ? undefined : free)
           expect((yield* models.small(providerID))?.id).toBe(disabled ? undefined : free)
           if (!disabled) return
@@ -85,7 +86,7 @@ for (const flag of [undefined, "1"]) {
             })
             editor.remove(providerID, paid)
           })
-          expect((yield* models.default())?.providerID).toBe(other)
+          expect((yield* models.default())?.providerID).toBeUndefined()
           expect(yield* models.get(providerID, free)).toBeUndefined()
         }).pipe(Effect.provide(layer)),
       ),

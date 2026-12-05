@@ -23,6 +23,7 @@ import { Npm } from "@opencode/util/npm"
 import { Provider } from "./provider.js"
 
 import { Hash } from "@opencode/util/hash"
+import { ModelLast } from "./model-last.js"
 
 export class VariantUnavailableError extends Schema.TaggedError<VariantUnavailableError>()(
   "SessionRunnerModel.VariantUnavailableError",
@@ -553,6 +554,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const providers = yield* Provider.Service
     const models = yield* Model.Service
+    const last = yield* Effect.serviceOption(ModelLast.Service)
     const integrations = yield* Integration.Service
     const npm = yield* Npm.Service
     const aisdk = yield* AISDK.Service
@@ -628,6 +630,8 @@ export const layer = Layer.effect(
     const fallback = Effect.fn("ModelResolver.fallback")(function* () {
       const model = yield* models.default()
       if (model && hasPackage(model)) return model
+      // A named model stands even without a package, failing visibly, instead of whatever was released last.
+      if (yield* ModelLast.chosen(last)) return model
       return (yield* models.available()).find((model) => hasPackage(model) && Model.supportsText(model))
     })
     return Service.of({
@@ -709,7 +713,7 @@ function usesAPIKeyAuth(packageName: string | undefined) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Provider.node, Model.node, Integration.node, Npm.node, AISDK.node],
+  deps: [Provider.node, Model.node, ModelLast.node, Integration.node, Npm.node, AISDK.node],
 })
 
 // Fork: what `supportsToolUpdates` turns on, as Anthropic Messages sends every kind of tool change in place.

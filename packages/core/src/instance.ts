@@ -58,6 +58,8 @@ import { Tool } from "./tool.js"
 import { ToolOutput } from "./tool-output.js"
 import { Vcs } from "./vcs.js"
 
+import { ModelLast } from "./model-last.js"
+
 export * as Instance from "./instance.js"
 export { Service, node, type Interface } from "./instance/service.js"
 
@@ -78,6 +80,7 @@ const nodes = [
   Integration.node,
   Provider.node,
   Model.node,
+  ModelLast.node,
   ModelResolver.node,
   AISDK.node,
   Plugin.node,
