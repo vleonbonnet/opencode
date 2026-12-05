@@ -5,6 +5,7 @@ import { Api } from "../api"
 import { response } from "../location"
 
 import { PluginReadiness } from "@opencode/core/plugin/readiness"
+import { ModelLastHandler } from "./model-last"
 
 export const ModelHandler = HttpApiBuilder.group(Api, "server.model", (handlers) =>
   Effect.gen(function* () {
@@ -17,6 +18,8 @@ export const ModelHandler = HttpApiBuilder.group(Api, "server.model", (handlers)
           return yield* response(models.available(ctx.query.types))
         }),
       )
+      .handle("model.last.get", ModelLastHandler.get)
+      .handle("model.last.set", (ctx) => ModelLastHandler.set(ctx.payload))
       .handle(
         "model.default",
         Effect.fnUntraced(function* () {

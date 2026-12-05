@@ -1596,6 +1596,32 @@ export interface ModelApi<E = never> {
   readonly default: ModelDefaultOperation<E>
 }
 
+export type ExperimentalModelLastGetInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalModelLastGetOutput = { readonly location: Location.PublicRef; readonly data: Model.Ref | null }
+export type ExperimentalModelLastGetOperation<E = never> = (
+  input?: ExperimentalModelLastGetInput,
+) => Effect.Effect<ExperimentalModelLastGetOutput, E>
+
+export type ExperimentalModelLastSetInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly providerID: string
+  readonly id: string
+  readonly variant?: string | undefined
+}
+export type ExperimentalModelLastSetOutput = { readonly location: Location.PublicRef; readonly data: Model.Ref | null }
+export type ExperimentalModelLastSetOperation<E = never> = (
+  input: ExperimentalModelLastSetInput,
+) => Effect.Effect<ExperimentalModelLastSetOutput, E>
+
+export interface ExperimentalModelApi<E = never> {
+  readonly last: {
+    readonly get: ExperimentalModelLastGetOperation<E>
+    readonly set: ExperimentalModelLastSetOperation<E>
+  }
+}
+
 export type ExperimentalGenerateTextInput = { readonly prompt: string; readonly model?: Model.Ref | undefined }
 export type ExperimentalGenerateTextOutput = { readonly text: string }
 export type ExperimentalGenerateTextOperation<E = never> = (
@@ -3508,6 +3534,7 @@ export interface AppApi<E = never> {
   readonly session: SessionApi<E>
   readonly experimental: ExperimentalApi<E> & {
     readonly session: ExperimentalSessionApi<E>
+    readonly model: ExperimentalModelApi<E>
     readonly generate: ExperimentalGenerateApi<E>
     readonly voice: ExperimentalVoiceApi<E>
     readonly integration: ExperimentalIntegrationApi<E>

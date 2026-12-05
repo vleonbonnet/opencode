@@ -124,6 +124,10 @@ import type {
   ModelListOutput,
   ModelDefaultInput,
   ModelDefaultOutput,
+  ExperimentalModelLastGetInput,
+  ExperimentalModelLastGetOutput,
+  ExperimentalModelLastSetInput,
+  ExperimentalModelLastSetOutput,
   ExperimentalGenerateTextInput,
   ExperimentalGenerateTextOutput,
   ExperimentalGenerateImageInput,
@@ -1059,6 +1063,23 @@ const EndpointModelDefault = (raw: RawClient["server.model"]) => (input?: ModelD
 const adaptGroupModel = (raw: RawClient["server.model"]) => ({
   list: EndpointModelList(raw),
   default: EndpointModelDefault(raw),
+})
+
+const EndpointExperimentalModelLastGet = (raw: RawClient["server.model"]) => (input?: ExperimentalModelLastGetInput) =>
+  preserveEffect<ExperimentalModelLastGetOutput>()(
+    raw["model.last.get"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalModelLastSet = (raw: RawClient["server.model"]) => (input: ExperimentalModelLastSetInput) =>
+  preserveEffect<ExperimentalModelLastSetOutput>()(
+    raw["model.last.set"]({
+      query: { location: input["location"] },
+      payload: { providerID: input["providerID"], id: input["id"], variant: input["variant"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const adaptGroupExperimentalModel = (raw: RawClient["server.model"]) => ({
+  last: { get: EndpointExperimentalModelLastGet(raw), set: EndpointExperimentalModelLastSet(raw) },
 })
 
 const EndpointExperimentalGenerateText =
@@ -2415,6 +2436,7 @@ const adaptClient = (raw: RawClient) => {
     experimental: {
       ...adaptGroupExperimental(raw["server.experimental"]),
       session: adaptGroupExperimentalSession(raw["server.session"]),
+      model: adaptGroupExperimentalModel(raw["server.model"]),
       generate: adaptGroupExperimentalGenerate(raw["server.generate"]),
       voice: adaptGroupExperimentalVoice(raw["server.voice"]),
       integration: adaptGroupExperimentalIntegration(raw["server.integration"]),

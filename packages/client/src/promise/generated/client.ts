@@ -118,6 +118,10 @@ import type {
   ModelListOutput,
   ModelDefaultInput,
   ModelDefaultOutput,
+  ExperimentalModelLastGetInput,
+  ExperimentalModelLastGetOutput,
+  ExperimentalModelLastSetInput,
+  ExperimentalModelLastSetOutput,
   ExperimentalGenerateTextInput,
   ExperimentalGenerateTextOutput,
   ExperimentalGenerateImageInput,
@@ -1320,6 +1324,35 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+      },
+      model: {
+        last: {
+          get: (input?: ExperimentalModelLastGetInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalModelLastGetOutput>(
+              {
+                method: "GET",
+                path: `/api/experimental/model/last`,
+                query: { location: input?.["location"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 503],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          set: (input: ExperimentalModelLastSetInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalModelLastSetOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/model/last`,
+                query: { location: input["location"] },
+                body: { providerID: input["providerID"], id: input["id"], variant: input["variant"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 503],
+                empty: false,
+              },
+              requestOptions,
+            ),
+        },
       },
       generate: {
         text: (input: ExperimentalGenerateTextInput, requestOptions?: RequestOptions) =>

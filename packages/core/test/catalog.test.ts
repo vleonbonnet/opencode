@@ -637,10 +637,8 @@ describe("Provider and Model", () => {
       })
       yield* models.transform((editor) => editor.default.set(disabledProvider, disabledModel))
 
-      expect(yield* models.default()).toMatchObject({
-        providerID: enabledProvider,
-        id: fallbackModel,
-      })
+      // Fork: a configured default the catalog lacks leaves no default (ModelLast), not the newest model.
+      expect(yield* models.default()).toBeUndefined()
     }),
   )
 
