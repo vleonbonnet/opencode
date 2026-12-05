@@ -5,6 +5,8 @@ import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
 import { ServiceUnavailableError } from "../errors.js"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
 
+import { ModelLastEndpoint } from "./model-last.js"
+
 const ListQuery = Schema.Struct({
   ...LocationQuery.fields,
   types: Schema.optional(Schema.ArrayEnsure(Model.Type)).annotate({
@@ -29,6 +31,7 @@ export const ModelGroup = HttpApiGroup.make("server.model")
         }),
       ),
   )
+  .add(ModelLastEndpoint.get, ModelLastEndpoint.set)
   .add(
     HttpApiEndpoint.get("model.default", "/api/model/default", {
       query: LocationQuery,

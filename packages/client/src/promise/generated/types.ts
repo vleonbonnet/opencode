@@ -3632,14 +3632,6 @@ export const isInstructionEntryValueTooLargeError = (value: unknown): value is I
   "_tag" in value &&
   value["_tag"] === "InstructionEntryValueTooLargeError"
 
-export type ProviderNotFoundError = {
-  readonly _tag: "ProviderNotFoundError"
-  readonly providerID: string
-  readonly message: string
-}
-export const isProviderNotFoundError = (value: unknown): value is ProviderNotFoundError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ProviderNotFoundError"
-
 export type ModelNotFoundError = {
   readonly _tag: "ModelNotFoundError"
   readonly providerID: string
@@ -3648,6 +3640,14 @@ export type ModelNotFoundError = {
 }
 export const isModelNotFoundError = (value: unknown): value is ModelNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ModelNotFoundError"
+
+export type ProviderNotFoundError = {
+  readonly _tag: "ProviderNotFoundError"
+  readonly providerID: string
+  readonly message: string
+}
+export const isProviderNotFoundError = (value: unknown): value is ProviderNotFoundError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ProviderNotFoundError"
 
 export type UnsupportedModelError = {
   readonly _tag: "UnsupportedModelError"
@@ -4577,6 +4577,21 @@ export type ModelListOutput = { location: LocationPublicRef; data: Array<ModelIn
 export type ModelDefaultInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
 export type ModelDefaultOutput = { location: LocationPublicRef; data: ModelInfo | null }
+
+export type ExperimentalModelLastGetInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalModelLastGetOutput = { location: LocationPublicRef; data: ModelRef | null }
+
+export type ExperimentalModelLastSetInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly providerID: string
+  readonly id: string
+  readonly variant?: string | undefined
+}
+
+export type ExperimentalModelLastSetOutput = { location: LocationPublicRef; data: ModelRef | null }
 
 export type ExperimentalGenerateTextInput = {
   readonly prompt: string
