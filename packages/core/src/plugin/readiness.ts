@@ -1,5 +1,7 @@
 export * as PluginReadiness from "./readiness.js"
 
+// Fork: proposed upstream in https://github.com/anomalyco/opencode/issues/68793; drop this once upstream ships it.
+
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Deferred, Duration, Effect, Layer, Option } from "effect"
 import { Location } from "../location.js"

@@ -14,6 +14,9 @@ export * as ModelLast from "./model-last.js"
 //
 // The answer runs at the speed and with the variant saved for it, as the TUI applies them to a model it starts a
 // session on; a stand-in for another provider's model takes that model's variant when none is saved for itself.
+//
+// Upstream's own default (#68099) follows the most recently updated session instead. Proposed upstream in
+// https://github.com/anomalyco/opencode/issues/68794; drop this once upstream ships it.
 
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
