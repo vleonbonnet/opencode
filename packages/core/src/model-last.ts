@@ -111,7 +111,8 @@ export const layer = Layer.effect(
         const current = yield* answer()
         if (!current) return undefined
         const selected = current.selection.model
-        if (selected && key(selected) === key(model)) return current.selection.variant
+        if (selected && modelPreferenceKey(key(selected)) === modelPreferenceKey(key(model)))
+          return current.selection.variant
         return savedVariant(current.value, current.preference, model)
       }),
       record: Effect.fn("ModelLast.record")(function* (ref: Model.Ref) {

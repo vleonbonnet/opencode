@@ -334,6 +334,23 @@ describe("session runner fallback", () => {
     ),
   )
 
+  it.effect("runs a stand-in with the variant saved for the model it stands in for", () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const runner = yield* SessionRunnerModel.Service
+        const models = yield* Model.Service
+        yield* catalog([[gateway, "claude-opus-5-5", ["high"]]])
+        yield* prefer(state, {
+          recent: [ref(copilot, "claude-opus-5.5")],
+          variant: { "github-copilot/claude-opus-5.5": "high" },
+        })
+        const selected = yield* runner.select(session(), models.available)
+        expect(selected.info).toMatchObject({ providerID: gateway, id: "claude-opus-5-5" })
+        expect(selected.variant).toBe(Model.VariantID.make("high"))
+      }),
+    ),
+  )
+
   it.effect("fails the turn visibly when the model picked last has no provider, instead of the newest release", () =>
     withState((state) =>
       Effect.gen(function* () {
