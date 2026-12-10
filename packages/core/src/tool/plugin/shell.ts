@@ -31,6 +31,7 @@ import { toolFailure } from "../runtime.js"
 import type { FileDiff } from "@opencode/schema/file-diff"
 import { Location } from "../../location.js"
 import { Snapshot } from "../../snapshot.js"
+import { ShellAgentEnvironment } from "../../shell/agent-environment.js"
 
 export const name = "shell"
 export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
@@ -368,6 +369,7 @@ export const Plugin = {
     const ripgrep = yield* RipgrepBinary.Service
     const snapshots = yield* Snapshot.Service
     const location = yield* Location.Service
+    const agentEnvironment = yield* ShellAgentEnvironment.make
 
     // Files are named as the edit tool names them, relative to the Location, while a snapshot names them from the
     // project root.
@@ -605,6 +607,9 @@ export const Plugin = {
                   invocation.env.OPENCODE = "1"
                   invocation.env.AI_AGENT ||= "opencode"
                   invocation.env.OPENCODE_SESSION_ID = context.sessionID
+                  // Fork: the agent's own variables; another machine's commands keep that machine's environment.
+                  if (target.environment.local)
+                    ShellAgentEnvironment.apply(invocation.env, yield* agentEnvironment(context))
                   // Appended, so an rg already on the user's PATH still wins, as it does for the search tools.
                   if (rg) {
                     const key = Object.keys(invocation.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH"

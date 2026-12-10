@@ -19143,6 +19143,12 @@
           "request": {
             "$ref": "#/components/schemas/Provider.Request"
           },
+          "environment": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
           "system": {
             "type": "string"
           },
@@ -20269,6 +20275,12 @@
               }
             },
             "additionalProperties": false
+          },
+          "environment": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
           },
           "system": {
             "type": "string"

@@ -25,6 +25,8 @@ export const Info = Schema.Struct({
   name: Name,
   model: Model.Ref.pipe(optional),
   request: Provider.Request,
+  /** Variables set in the environment of the agent's shell commands, and of the subagents plan launches. */
+  environment: Schema.Record(Schema.String, Schema.String).pipe(optional),
   system: Schema.String.pipe(optional),
   /**
    * Added to the default prompt while the agent is selected, without replacing it like `system`. A string is
@@ -32,9 +34,10 @@ export const Info = Schema.Struct({
    * sends both texts exactly as written: `selected` while the agent is selected, `unselected` once when the session
    * switches away.
    */
-  instructions: Schema.Union([Schema.String, Schema.Struct({ selected: Schema.String, unselected: Schema.String })]).pipe(
-    optional,
-  ),
+  instructions: Schema.Union([
+    Schema.String,
+    Schema.Struct({ selected: Schema.String, unselected: Schema.String }),
+  ]).pipe(optional),
   description: Schema.String.pipe(optional),
   mode: Schema.Literals(["subagent", "primary", "all"]),
   hidden: Schema.Boolean,

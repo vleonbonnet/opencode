@@ -92,6 +92,7 @@ export const Plugin = define({
               Object.assign(agent.request.headers, item.request.headers ?? {})
               Object.assign(agent.request.body, item.request.body ?? {})
             }
+            if (item.environment !== undefined) agent.environment = { ...agent.environment, ...item.environment }
             if (item.system !== undefined) agent.system = item.system
             if (item.description !== undefined) agent.description = item.description
             if (item.mode !== undefined) agent.mode = item.mode

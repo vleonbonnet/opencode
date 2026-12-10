@@ -13,6 +13,8 @@ import { ShellPermissions } from "../shell/permissions.js"
 import { ShellSelect } from "../shell/select.js"
 import { type Invocation, matchesAuthor } from "./author.js"
 
+import { ShellAgentEnvironment } from "../shell/agent-environment.js"
+
 export const authorize = Effect.fnUntraced(function* (
   owner: SessionSchema.Info,
   name: string,
@@ -67,6 +69,7 @@ export const start = Effect.fnUntraced(function* (
   const shell = yield* Shell.Service
   const select = yield* ShellSelect.Service
   const program = yield* select.resolve({ priority: "compat" })
+  const variables = yield* ShellAgentEnvironment.variables(owner)
   const info = yield* shell.create(
     { command: action.command, cwd: directory, shell: program, metadata: { sessionID: owner.id } },
     (input) =>
@@ -76,6 +79,7 @@ export const start = Effect.fnUntraced(function* (
         input.cwd = directory
         input.shell = program
         input.timeout = 0
+        ShellAgentEnvironment.apply(input.env, variables)
       }),
   )
   return shell.result(info).pipe(Effect.onInterrupt(() => shell.stop(info.id, "killed").pipe(Effect.ignore)))

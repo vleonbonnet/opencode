@@ -2815,6 +2815,7 @@ export type ConfigEntry =
           [x: string]: {
             model?: ConfigModelShort | { providerID: string; model: string; variant?: string }
             request?: { headers?: { [x: string]: string }; body?: { [x: string]: JsonValue } }
+            environment?: { [x: string]: string }
             system?: string
             description?: string
             mode?: "subagent" | "primary" | "all"
@@ -3162,6 +3163,7 @@ export type AgentInfo = {
   name: string
   model?: ModelRef
   request: ProviderRequest
+  environment?: { [x: string]: string }
   system?: string
   instructions?: string | { selected: string; unselected: string }
   description?: string
