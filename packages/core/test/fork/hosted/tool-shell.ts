@@ -117,6 +117,82 @@ export const forkTests = (harness: Harness) => {
           expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
         }),
       ))
+
+    test("a command runs with its agent's environment", () =>
+      withScanner((registry, fixture) =>
+        Effect.gen(function* () {
+          const agents = yield* Agent.Service
+          yield* agents.transform((editor) =>
+            editor.update(toolIdentity.agent, (agent) => {
+              agent.permissions = [{ action: "shell", resource: "*", effect: "allow" }]
+              agent.environment = { FORK_AGENT_VARIABLE: "agent-value" }
+            }),
+          )
+          const marker = path.join(fixture.active, "marker")
+          const result = yield* runPermissionCommand(registry, 'printf "$FORK_AGENT_VARIABLE" > marker', marker, [])
+          expect(result.requests).toEqual([])
+          expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("agent-value")
+        }),
+      ))
+
+    // The agent's KUBECONFIG names the cluster a write reaches; kubectl itself reads the file, so the test needs it.
+    const kube =
+      process.platform === "win32" || !Bun.which("sh") || !Bun.which("kubectl")
+        ? permissionIt.live.skip
+        : permissionIt.live
+    kube("a Kubernetes write asks or is denied by the API server it reaches", () =>
+      withScanner((registry, fixture) =>
+        Effect.gen(function* () {
+          const server = "https://api.prod.fork.test"
+          const kubeconfig = path.join(fixture.outside, "kubeconfig")
+          yield* Effect.promise(() =>
+            fs.writeFile(
+              kubeconfig,
+              `current-context: c\ncontexts:\n- name: c\n  context: {cluster: k}\nclusters:\n- name: k\n  cluster: {server: "${server}/"}\n`,
+            ),
+          )
+          const agents = yield* Agent.Service
+          const rules = (effect: Permission.Rule["effect"]) =>
+            agents.transform((editor) =>
+              editor.update(toolIdentity.agent, (agent) => {
+                agent.permissions = [
+                  { action: "shell", resource: "*", effect: "allow" },
+                  { action: "kube.write", resource: "*", effect: "allow" },
+                  { action: "kube.write", resource: `${server}*`, effect },
+                ]
+                agent.environment = { KUBECONFIG: kubeconfig }
+              }),
+            )
+          const marker = path.join(fixture.active, "marker")
+          yield* rules("ask")
+          const asked = yield* runPermissionCommand(registry, "kubectl delete pod x; printf done > marker", marker, [
+            "reject",
+          ])
+          expect(asked.requests).toMatchObject([
+            {
+              action: "kube.write",
+              resources: [server],
+              metadata: { writes: [{ command: "kubectl delete pod x", servers: [server] }] },
+            },
+          ])
+          yield* rules("deny")
+          const denied = yield* runPermissionCommand(registry, "kubectl delete pod x; printf done > marker", marker, [])
+          expect(denied.requests).toEqual([])
+          expect(denied.exit).toMatchObject({
+            _tag: "Success",
+            value: { status: "error", error: { message: expect.stringContaining("Permission denied: kube.write") } },
+          })
+          const read = yield* runPermissionCommand(
+            registry,
+            "printf done > marker; kubectl version --client >/dev/null",
+            marker,
+            [],
+          )
+          expect(read.requests).toEqual([])
+          expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("done")
+        }),
+      ),
+    )
   })
 
   describe("ShellTool (fork)", () => {

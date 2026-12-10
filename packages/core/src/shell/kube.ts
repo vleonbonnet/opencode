@@ -1,0 +1,441 @@
+export * as ShellKube from "./kube.js"
+
+import { execFile } from "child_process"
+import path from "path"
+import { ShellScan } from "./scan.js"
+import { ShellUnwrap } from "./unwrap.js"
+
+/**
+ * The Kubernetes writes a shell command makes, and the API servers they may reach, so that a rule can tell a write to one
+ * cluster from a write to another: `kube.write` rules match the server, as `https://api.prod.example.com*`. A server the
+ * check cannot tell is UNKNOWN, so a rule can ask before it.
+ *
+ * The check reads the `kubectl` and `helm` commands the shell scan found. It errs towards more servers: a command reaches
+ * every kubeconfig the call names in a `KUBECONFIG` assignment, besides the one it inherits, and every context of those
+ * files once the call changes one. Reads (`get`, `logs`, `helm list`, …) reach none. These checks guide an agent; they do
+ * not sandbox the programs a command runs, which may call the API themselves.
+ */
+
+export const action = "kube.write"
+export const UNKNOWN = "unknown"
+
+export type Write = {
+  /** The command as the scan lists it. */
+  readonly command: string
+  /** The API servers it may reach, normalized; UNKNOWN for one the check cannot tell. */
+  readonly servers: readonly string[]
+}
+
+/** A kubeconfig as `kubectl config view -o json` prints it: the merge of the files of one KUBECONFIG list. */
+export type Config = {
+  readonly "current-context"?: string
+  readonly contexts?: ReadonlyArray<{ readonly name: string; readonly context?: { readonly cluster?: string } }> | null
+  readonly clusters?: ReadonlyArray<{ readonly name: string; readonly cluster?: { readonly server?: string } }> | null
+}
+
+export type Options = {
+  /** The shell running the command. */
+  readonly shell: string
+  /** The command's working directory. */
+  readonly cwd: string
+  /** The home `~` and `$HOME` name; none when the command runs on another machine, whose files the check cannot read. */
+  readonly home: string | undefined
+  /** The environment the command starts with. */
+  readonly env: Readonly<Record<string, string | undefined>>
+  /** Whether the call changes the working directory, which leaves a relative kubeconfig path unknown. */
+  readonly moves?: boolean
+  /** Reads a KUBECONFIG list as kubectl merges it; undefined when it cannot be read. Tests replace it. */
+  readonly view?: (list: string, env: Readonly<Record<string, string | undefined>>) => Promise<Config | undefined>
+}
+
+const PROGRAMS = new Set(["kubectl", "helm"])
+// Programs that run the rest of their command on another machine, whose kubeconfig the check cannot read.
+const REMOTE = new Set(["ssh"])
+
+// Options of kubectl that take the next word as their value, wherever they appear.
+const KUBECTL_VALUES = new Set([
+  "-n",
+  "--namespace",
+  "--context",
+  "--cluster",
+  "--user",
+  "--kubeconfig",
+  "-s",
+  "--server",
+  "--token",
+  "--as",
+  "--as-group",
+  "--as-uid",
+  "--certificate-authority",
+  "--client-certificate",
+  "--client-key",
+  "--cache-dir",
+  "--request-timeout",
+  "--tls-server-name",
+  "--username",
+  "--password",
+  "-v",
+  "--v",
+  "--vmodule",
+  "--log-file",
+  "--log-dir",
+  "--profile",
+  "--profile-output",
+])
+const HELM_VALUES = new Set([
+  "-n",
+  "--namespace",
+  "--kube-context",
+  "--kubeconfig",
+  "--kube-apiserver",
+  "--kube-token",
+  "--kube-as-user",
+  "--kube-as-group",
+  "--kube-ca-file",
+  "--kube-tls-server-name",
+  "--registry-config",
+  "--repository-cache",
+  "--repository-config",
+  "--burst-limit",
+  "--qps",
+  "--content-cache",
+])
+
+// The commands that only read: a verb, or a verb and the subcommand after it. Any other command writes.
+const KUBECTL_READS = new Set([
+  "",
+  "get",
+  "describe",
+  "logs",
+  "events",
+  "top",
+  "explain",
+  "api-resources",
+  "api-versions",
+  "version",
+  "cluster-info",
+  "completion",
+  "help",
+  "options",
+  "wait",
+  "diff",
+  "kustomize",
+  "auth can-i",
+  "auth whoami",
+  "rollout status",
+  "rollout history",
+  "config view",
+  "config get-contexts",
+  "config get-clusters",
+  "config get-users",
+  "config current-context",
+  "plugin list",
+])
+const KUBECTL_GROUPS = new Set(["auth", "rollout", "config", "plugin"])
+const HELM_READS = new Set([
+  "",
+  "list",
+  "ls",
+  "status",
+  "get",
+  "history",
+  "hist",
+  "show",
+  "inspect",
+  "template",
+  "search",
+  "version",
+  "env",
+  "lint",
+  "verify",
+  "help",
+  "completion",
+  "diff",
+  "repo list",
+  "repo ls",
+  "dependency list",
+  "dependency ls",
+  "dep list",
+  "dep ls",
+  "plugin list",
+  "plugin ls",
+])
+const HELM_GROUPS = new Set(["repo", "dependency", "dep", "plugin"])
+
+// A word whose value the check cannot know.
+const DYNAMIC = Symbol("dynamic")
+type Value = string | typeof DYNAMIC
+
+type Program = {
+  readonly command: string
+  readonly name: string
+  readonly verb: string
+  readonly options: ReadonlyMap<string, Value>
+  // A command the scan could not read again, whose cluster the check cannot tell.
+  readonly unread?: true
+}
+
+/**
+ * The permission request for the writes of the commands RESOURCES lists, or none when they write nothing: one resource
+ * for each API server they may reach. An approval saved for the session covers the servers it names, never UNKNOWN.
+ */
+export async function request(resources: readonly string[], options: Options, metadata?: Record<string, unknown>) {
+  const found = await writes(resources, options)
+  if (found.length === 0) return undefined
+  const servers = [...new Set(found.flatMap((item) => item.servers))].toSorted()
+  return {
+    action,
+    resources: servers,
+    save: servers.filter((server) => server !== UNKNOWN),
+    metadata: { ...metadata, writes: found } as Record<string, unknown>,
+  }
+}
+
+/** The writes of the commands RESOURCES lists, as the shell scan found them in one call. */
+export async function writes(resources: readonly string[], options: Options): Promise<Write[]> {
+  const found = facts(resources, options.shell)
+  const programs = found.programs.filter((item) => !reads(item))
+  if (programs.length === 0) return []
+  const resolve = resolver(options, found)
+  const resolved = await Promise.all(programs.map(async (item) => [item.command, await resolve(item)] as const))
+  const servers = new Map<string, Set<string>>()
+  for (const [command, reached] of resolved)
+    servers.set(command, new Set([...(servers.get(command) ?? []), ...reached]))
+  return [...servers].map(([command, reached]) => ({ command, servers: [...reached].toSorted() }))
+}
+
+type Facts = {
+  programs: Program[]
+  // The KUBECONFIG values the call assigns, and whether it unsets the variable.
+  kubeconfigs: Value[]
+  unset: boolean
+  // The values the call gives helm's context and API server variables.
+  helmContexts: Value[]
+  helmServers: Value[]
+  // Whether a command of the call runs on another machine, or changes a kubeconfig's contexts.
+  remote: boolean
+  mutates: boolean
+}
+
+function facts(resources: readonly string[], shell: string): Facts {
+  const powershell = /(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$/i.test(shell)
+  const result: Facts = {
+    programs: [],
+    kubeconfigs: [],
+    unset: false,
+    helmContexts: [],
+    helmServers: [],
+    remote: false,
+    mutates: false,
+  }
+  const assign = (word: string) => {
+    const at = word.indexOf("=")
+    if (at <= 0) return
+    const name = word.slice(0, at)
+    const value = word.slice(at + 1)
+    const known = ShellUnwrap.dynamic(value) ? DYNAMIC : value
+    if (name === "KUBECONFIG") result.kubeconfigs.push(raw(value, known))
+    if (name === "HELM_KUBECONTEXT") result.helmContexts.push(known === DYNAMIC ? DYNAMIC : ShellUnwrap.literal(value))
+    if (name === "HELM_KUBEAPISERVER") result.helmServers.push(known === DYNAMIC ? DYNAMIC : ShellUnwrap.literal(value))
+  }
+  for (const resource of resources) {
+    if (powershell && /\$env:(?:KUBECONFIG|HELM_KUBE)/i.test(resource)) result.kubeconfigs.push(DYNAMIC)
+    const scanned = powershell ? ShellScan.scanPowerShell(resource) : ShellScan.statements(resource, "bash")
+    if (scanned.kind === "opaque") {
+      // A command the scan cannot read again writes to an unknown cluster when it may run kubectl or helm.
+      if (/\b(?:kubectl|helm)\b/i.test(resource))
+        result.programs.push({ command: resource, name: "kubectl", verb: "?", options: new Map(), unread: true })
+      continue
+    }
+    const places = "places" in scanned ? (scanned as ShellScan.Statements & { kind: "scanned" }).places : undefined
+    for (const item of scanned.commands) {
+      if (item.declaration) {
+        for (const statement of ShellUnwrap.declarations(item.rawWords)) {
+          if (statement.words[0] === "unset" && statement.words.includes("KUBECONFIG")) result.unset = true
+          for (const word of statement.words.slice(1)) assign(word)
+        }
+        continue
+      }
+      if (item.assignment) {
+        for (const word of item.rawWords) assign(word)
+        continue
+      }
+      for (const prefix of places?.get(item)?.assignments ?? []) assign(prefix.raw)
+      const found = ShellUnwrap.unwrap(item.rawWords, "bash")
+      for (const word of found.assignments) assign(word)
+      for (const view of found.views) {
+        const name = (ShellUnwrap.CASELESS ? view.name.toLowerCase() : view.name).replace(/\.exe$/, "")
+        if (REMOTE.has(name)) result.remote = true
+        // `env -u KUBECONFIG`, `env --unset=KUBECONFIG` and `env -i` leave the command kubectl's default kubeconfig.
+        if (
+          name === "env" &&
+          view.args.some((arg) => /KUBECONFIG$/.test(arg) || /^(?:-i|--ignore-environment|-)$/.test(arg))
+        )
+          result.unset = true
+        if (!PROGRAMS.has(name)) continue
+        const program = parse(name, view, ShellUnwrap.text(view))
+        if (name === "kubectl" && program.verb.startsWith("config ") && !reads(program)) result.mutates = true
+        result.programs.push(program)
+      }
+    }
+  }
+  return result
+}
+
+// The value of a KUBECONFIG assignment as bash expands it: `~` at the start of each of its paths, and $HOME.
+function raw(value: string, known: Value): Value {
+  const home = value.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, "\0HOME\0")
+  if (known === DYNAMIC && ShellUnwrap.dynamic(home)) return DYNAMIC
+  return ShellUnwrap.literal(home)
+}
+
+// A kubectl or helm command: its verb, with the subcommand of a group, and the options that pick a cluster.
+function parse(name: string, view: ShellUnwrap.View, command: string): Program {
+  const values = name === "helm" ? HELM_VALUES : KUBECTL_VALUES
+  const groups = name === "helm" ? HELM_GROUPS : KUBECTL_GROUPS
+  const options = new Map<string, Value>()
+  const positional: Value[] = []
+  const args = view.args
+  for (let index = 0; index < args.length; index++) {
+    const word = args[index]
+    const value: Value = ShellUnwrap.dynamic(word) ? DYNAMIC : ShellUnwrap.literal(word)
+    if (value === "--") break
+    if (value === DYNAMIC || !value.startsWith("-") || value === "-") {
+      positional.push(value)
+      continue
+    }
+    const equals = value.indexOf("=")
+    if (value.startsWith("--") && equals > 0) {
+      const next = value.slice(equals + 1)
+      options.set(value.slice(0, equals), ShellUnwrap.dynamic(word) ? DYNAMIC : next)
+      continue
+    }
+    if (values.has(value)) {
+      const next = args[index + 1]
+      options.set(value, next === undefined ? "" : ShellUnwrap.dynamic(next) ? DYNAMIC : ShellUnwrap.literal(next))
+      index++
+      continue
+    }
+    // A short option with its value attached, as `-nprod` or `-s=https://…`.
+    const short = value.slice(0, 2)
+    if (!value.startsWith("--") && values.has(short)) options.set(short, value.slice(value[2] === "=" ? 3 : 2))
+  }
+  const first = positional[0]
+  const second = positional[1]
+  const verb =
+    first === undefined
+      ? ""
+      : first === DYNAMIC
+        ? "?"
+        : groups.has(first) && second !== undefined
+          ? `${first} ${second === DYNAMIC ? "?" : second}`
+          : first
+  return { command, name, verb, options }
+}
+
+function reads(program: Program) {
+  return (program.name === "helm" ? HELM_READS : KUBECTL_READS).has(program.verb)
+}
+
+function resolver(options: Options, found: Facts) {
+  const home = options.home
+  const view = options.view ?? kubectlView
+  const views = new Map<string, Promise<Config | undefined>>()
+  const read = (list: string) => {
+    if (!views.has(list))
+      views.set(
+        list,
+        view(list, options.env).catch(() => undefined),
+      )
+    return views.get(list)!
+  }
+  // A KUBECONFIG list with each of its paths absolute, or undefined when one cannot be known.
+  const list = (value: Value) => {
+    if (value === DYNAMIC || home === undefined) return undefined
+    const paths = value
+      .split(path.delimiter)
+      .filter(Boolean)
+      .map((item) => item.replaceAll("\0HOME\0", home).replace(/^~(?=$|[\\/])/, home))
+    if (paths.some((item) => !path.isAbsolute(item) && options.moves)) return undefined
+    return paths.map((item) => path.resolve(options.cwd, item)).join(path.delimiter)
+  }
+  return async (program: Program): Promise<string[]> => {
+    // Another machine's kubeconfig is not this one's.
+    if (program.unread || home === undefined || found.remote) return [UNKNOWN]
+    const inherited = options.env.KUBECONFIG || path.join(home, ".kube", "config")
+    const own = (key: string) => program.options.get(key)
+    const server = program.name === "helm" ? own("--kube-apiserver") : (own("--server") ?? own("-s"))
+    if (server !== undefined) return [server === DYNAMIC ? UNKNOWN : normalize(server)]
+    const servers: string[] = []
+    if (program.name === "helm")
+      for (const value of found.helmServers) servers.push(value === DYNAMIC ? UNKNOWN : normalize(value))
+    const kubeconfig = own("--kubeconfig")
+    const lists =
+      kubeconfig !== undefined
+        ? [kubeconfig === DYNAMIC ? undefined : list(kubeconfig)]
+        : [
+            list(inherited),
+            ...found.kubeconfigs.map(list),
+            ...(found.unset ? [path.join(home, ".kube", "config")] : []),
+          ]
+    const context = program.name === "helm" ? own("--kube-context") : own("--context")
+    const contexts: readonly Value[] =
+      context !== undefined ? [context] : program.name === "helm" ? found.helmContexts : []
+    const cluster = program.name === "helm" ? undefined : own("--cluster")
+    for (const item of lists) {
+      const config = item === undefined ? undefined : await read(item)
+      if (!config) {
+        servers.push(UNKNOWN)
+        continue
+      }
+      servers.push(...reached(config, { cluster, contexts, all: found.mutates }))
+    }
+    return servers
+  }
+}
+
+// The servers a command reaches through CONFIG: its cluster's, its contexts', every cluster's once the call changes
+// the contexts, or the current context's.
+function reached(config: Config, pick: { cluster: Value | undefined; contexts: readonly Value[]; all: boolean }) {
+  const clusters = new Map((config.clusters ?? []).map((item) => [item.name, item.cluster?.server]))
+  const contexts = new Map((config.contexts ?? []).map((item) => [item.name, item.context?.cluster]))
+  const server = (cluster: string | undefined) => {
+    const value = cluster === undefined ? undefined : clusters.get(cluster)
+    return value ? normalize(value) : UNKNOWN
+  }
+  const every = () => (clusters.size ? [...clusters.keys()].map(server) : [UNKNOWN])
+  if (pick.cluster !== undefined) return pick.cluster === DYNAMIC ? every() : [server(pick.cluster)]
+  if (pick.all || pick.contexts.includes(DYNAMIC)) return every()
+  const names = pick.contexts.length ? (pick.contexts as string[]) : [config["current-context"]]
+  return names.map((name) => (name ? server(contexts.get(name)) : UNKNOWN))
+}
+
+/** SERVER as rules match it: its scheme and host in lower case, without a trailing slash. */
+export function normalize(server: string) {
+  try {
+    const url = new URL(server)
+    return `${url.protocol}//${url.host}${url.pathname === "/" ? "" : url.pathname.replace(/\/+$/, "")}`
+  } catch {
+    return server.trim().replace(/\/+$/, "") || UNKNOWN
+  }
+}
+
+// kubectl's own reading of a KUBECONFIG list: it merges the files, the first file naming a context or cluster winning,
+// and skips the missing ones. It reads only the files, so it never runs a credential plugin or reaches a server.
+function kubectlView(list: string, env: Readonly<Record<string, string | undefined>>) {
+  return new Promise<Config | undefined>((resolve) => {
+    execFile(
+      "kubectl",
+      ["config", "view", "-o", "json"],
+      { env: { ...env, KUBECONFIG: list }, timeout: 10_000, maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout) => {
+        if (error) return resolve(undefined)
+        try {
+          resolve(JSON.parse(stdout) as Config)
+        } catch {
+          resolve(undefined)
+        }
+      },
+    )
+  })
+}

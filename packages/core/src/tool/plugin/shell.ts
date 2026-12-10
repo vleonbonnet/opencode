@@ -426,6 +426,7 @@ export const Plugin = {
         program: invocation.shell,
         target,
         metadata: { command: invocation.command, cwd: invocation.cwd, shell: invocation.shell, timeout },
+        env: invocation.env,
         policy: Effect.gen(function* () {
           const session = yield* sessions.get(context.sessionID)
           const agent = yield* agents.resolve(context.agent)

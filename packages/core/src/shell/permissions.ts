@@ -6,6 +6,8 @@ import { FileAccess } from "../file-access.js"
 import { PermissionPolicy } from "../permission/policy.js"
 import { ShellParse } from "./parse.js"
 
+import { ShellKubeRequest } from "./kube-request.js"
+
 export class UnverifiableError extends Schema.TaggedError<UnverifiableError>()("ShellPermissions.UnverifiableError", {
   reason: Schema.String,
 }) {
@@ -25,6 +27,8 @@ export const requests = Effect.fnUntraced(function* <E>(
     readonly metadata?: Record<string, unknown>
     /** The agent's and session's policy, read only for a command the scanner can't analyze. */
     readonly policy: Effect.Effect<PermissionPolicy.Policy, E>
+    /** The environment the command starts with, which picks the Kubernetes cluster a write reaches. */
+    readonly env?: Readonly<Record<string, string | undefined>>
   },
 ) {
   const scanned = yield* Effect.result(
@@ -34,6 +38,7 @@ export const requests = Effect.fnUntraced(function* <E>(
       path: input.target.environment.path,
     }),
   )
+  const kube = yield* ShellKubeRequest.of(input, Result.isSuccess(scanned) ? scanned.success : undefined)
   if (Result.isFailure(scanned)) {
     // A deny pattern can't be matched against subcommands the scanner couldn't find.
     if (PermissionPolicy.hasDeny(yield* input.policy, "shell"))
@@ -48,6 +53,7 @@ export const requests = Effect.fnUntraced(function* <E>(
         save: undefined,
         metadata: { ...input.metadata, reason: scanned.failure.reason },
       },
+      ...kube,
     ]
   }
   const parsed = scanned.success
@@ -68,7 +74,7 @@ export const requests = Effect.fnUntraced(function* <E>(
           ...(input.metadata ? { metadata: input.metadata } : {}),
         }
       : undefined
-  return [external, command].flatMap((request) =>
+  return [external, command, ...kube].flatMap((request) =>
     request ? [{ ...request, save: input.once ? undefined : request.save }] : [],
   )
 })
