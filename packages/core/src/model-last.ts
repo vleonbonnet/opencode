@@ -1,19 +1,22 @@
 export * as ModelLast from "./model-last.js"
 
 // The model a Location runs when nothing names one: a session without a model whose agent pins none, a new session in
-// a client, a plugin asking for the default. It is the model a user picked last, in any client, so that every client
-// and the session runner start from the same one:
+// a client, a plugin asking for the default. It is the model a user picked last in the Location's project, in any
+// client, so that every client and the session runner start from the same one:
 //
 // 1. the configured default (`model` in config, or a plugin's), when this Location offers it;
-// 2. else the model picked last, first in model.json's `recent`, when this Location offers it;
+// 2. else the model picked last in this project, kept in model-project.json, when this Location offers it; a project
+//    that never picked one takes the model picked last anywhere, first in model.json's `recent`;
 // 3. else that same model through another provider, as `claude-opus-5.5` on one provider is `claude-opus-5-5` or
 //    `anthropic/claude-opus-5-5` on another;
 // 4. else none when step 1 or 2 named a model, so that the turn fails visibly instead of running whatever was released
-//    last;
+//    last, or a model picked for another project;
 // 5. only when no model was ever named, the newest available model, as upstream picks it.
 //
-// The answer runs at the speed and with the variant saved for it, as the TUI applies them to a model it starts a
-// session on; a stand-in for another provider's model takes that model's variant when none is saved for itself.
+// A project's pick runs at the speed and with the variant picked with it. Any other answer runs at the speed and with
+// the variant saved for it, as the TUI applies them to a model it starts a session on; a stand-in for another
+// provider's model takes that model's variant when none is saved for itself. A project is what Project resolves a
+// Location to, so that the worktrees and clones of one repository share their pick.
 //
 // Upstream's own default (#68099) follows the most recently updated session instead. Proposed upstream in
 // https://github.com/anomalyco/opencode/issues/68794; drop this once upstream ships it.
@@ -29,6 +32,7 @@ import {
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { Bus } from "./bus.js"
+import { Location } from "./location.js"
 import { ModelPreferenceStore } from "./model-preference-store.js"
 
 /** The parts of Model's catalog the rule reads, as Model holds them. */
@@ -77,8 +81,9 @@ export interface Interface {
   /** The variant MODEL runs with as this Location's default. */
   readonly variant: (model: Model.Info) => Effect.Effect<Model.VariantID | undefined>
   /**
-   * Records a user's pick of a model this Location offers, with its variant, in model.json as the TUI's model picker
-   * records it, and tells clients that every Location's default may have changed.
+   * Records a user's pick of a model this Location offers, with its variant: as the pick of the Location's project,
+   * and in model.json as the TUI's model picker records it. Tells clients that every Location's default may have
+   * changed.
    */
   readonly record: (
     ref: Model.Ref,
@@ -92,13 +97,15 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const store = yield* ModelPreferenceStore.Service
     const bus = yield* Bus.Service
+    const location = yield* Location.Service
     let catalog: { read: () => Effect.Effect<Snapshot>; text: (model: Model.Info) => boolean } | undefined
     const answer = Effect.fnUntraced(function* (snapshot?: Snapshot) {
       const source = catalog
       if (!source) return undefined
       const value = snapshot ?? (yield* source.read())
       const preference = yield* store.load()
-      return { value, preference, selection: select(value, preference, source.text) }
+      const pick = yield* store.projectPick(location.project.id)
+      return { value, preference, selection: select(value, preference, source.text, pick) }
     })
     return Service.of({
       bind: (read, text) => {
@@ -129,6 +136,11 @@ export const layer = Layer.effect(
           })
         // The TUI saves a model's variant and speed under the model at its standard speed, which `recent` then names.
         const standard = standardSpeed(value, model)
+        // The project's pick first: a client that hears of model.json's change asks again at once.
+        yield* store.saveProjectPick(location.project.id, location.project.canonical, {
+          ...key(model),
+          ...(variant === undefined ? {} : { variant }),
+        })
         yield* store.saveVariant(key(standard), variant)
         if (standard !== model || speeds(value, standard).length > 0)
           yield* store.saveSpeed(key(standard), model.experimental?.speed?.id)
@@ -140,7 +152,11 @@ export const layer = Layer.effect(
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [ModelPreferenceStore.node, Bus.node] })
+export const node = makeLocationNode({
+  service: Service,
+  layer,
+  deps: [ModelPreferenceStore.node, Bus.node, Location.node],
+})
 
 /**
  * Whether a model was named, for a service that may run without ModelLast: a hand-built layer in a test, where nothing
@@ -149,19 +165,22 @@ export const node = makeLocationNode({ service: Service, layer, deps: [ModelPref
 export const chosen = (last: Option.Option<Interface>) =>
   Option.isSome(last) ? last.value.select().pipe(Effect.map((selection) => selection.chosen)) : Effect.succeed(false)
 
-/** The rule above, over a catalog and model.json; TEXT tells which models take text, for step 5. */
+/**
+ * The rule above, over a catalog, model.json and PICK, the model the Location's project picked last; TEXT tells which
+ * models take text, for step 5.
+ */
 export function select(
   snapshot: Snapshot,
   preference: ModelPreference,
   text: (model: Model.Info) => boolean,
+  pick?: ModelPreferenceStore.ProjectPick,
 ): Selection {
-  const named = [snapshot.data.defaultModel, preference.recent[0]].flatMap((item) =>
-    item ? [{ providerID: item.providerID, modelID: item.modelID }] : [],
-  )
+  const named = [snapshot.data.defaultModel, pick ?? preference.recent[0]].flatMap((item) => (item ? [item] : []))
   const chosen = named.length > 0
   const entry = offered(snapshot, named) ?? standIn(snapshot, named)
   const model = entry?.model ?? (chosen ? undefined : snapshot.available.find(text))
   if (!model) return { chosen }
+  if (pick && entry?.named === pick) return { chosen, model, variant: pickedVariant(model, pick) }
   const target = savedSpeed(snapshot, preference, model)
   return { chosen, model: target, variant: savedVariant(snapshot, preference, target, entry?.named) }
 }
@@ -228,6 +247,15 @@ function savedVariant(
     .map((item) => preference.variant[modelPreferenceKey(item)])
     .find((value) => value !== undefined)
   const variant = normalizeModelVariant(saved)
+  return offeredVariant(model, variant)
+}
+
+// A project's pick runs the variant picked with it, which a stand-in runs too when it offers it.
+function pickedVariant(model: Model.Info, pick: ModelPreferenceStore.ProjectPick) {
+  return offeredVariant(model, normalizeModelVariant(pick.variant))
+}
+
+function offeredVariant(model: Model.Info, variant: string | undefined) {
   return variant !== undefined && model.variants.some((item) => item.id === variant)
     ? Model.VariantID.make(variant)
     : undefined

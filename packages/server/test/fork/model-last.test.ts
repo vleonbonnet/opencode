@@ -1,9 +1,11 @@
 import fs from "node:fs/promises"
 import path from "node:path"
+import { $ } from "bun"
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { Global } from "@opencode/util/global"
 import { createModelPreferenceRepository } from "@opencode/util/model-preference"
+import { initRepo } from "../../../core/test/fixture/git"
 import { tmpdirScoped } from "../../../core/test/fixture/tmpdir"
 import { it } from "../../../core/test/lib/effect"
 import { serveRoutes } from "../fixture/routes"
@@ -77,10 +79,76 @@ it.live("serves and records the last model of a Location", () =>
     const variant = yield* request(last, { method: "POST", body: { providerID: "alpha", id: "first", variant: "max" } })
     expect(variant.status).toBe(400)
     expect(variant.body._tag).toBe("InvalidRequestError")
+  }),
+)
 
-    // A model picked in another client whose provider this Location lacks: no default, not the newest release.
+it.live("keeps the last model of each project, which the worktrees of a repository share", () =>
+  Effect.gen(function* () {
+    const root = (yield* tmpdirScoped("opencode-model-project-")).path
+    const [config, state, repository, worktree, other, fresh] = [
+      "config",
+      "state",
+      "repository",
+      "worktree",
+      "other",
+      "fresh",
+    ].map((name) => path.join(root, name))
+    yield* Effect.promise(async () => {
+      await Promise.all([config, state, other, fresh].map((directory) => fs.mkdir(directory)))
+      await fs.writeFile(
+        path.join(config, "opencode.json"),
+        JSON.stringify({
+          providers: {
+            alpha: {
+              package: "aisdk:@ai-sdk/openai-compatible",
+              settings: { apiKey: "secret" },
+              models: { first: { variants: [{ id: "high" }] }, second: {} },
+            },
+          },
+        }),
+      )
+      await initRepo(repository)
+      await $`git worktree add --quiet ${worktree}`.cwd(repository).quiet()
+    })
+    const server = yield* serveRoutes(
+      {
+        database: { path: ":memory:" },
+        config: { directory: config },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      },
+      [Global.node.replace(Global.layerWith({ config, state }))],
+    )
+    const request = (directory: string, route: string, body?: object) =>
+      Effect.gen(function* () {
+        yield* server.pluginsLoaded(directory)
+        return yield* Effect.promise(async () => {
+          const url = new URL(route, "http://opencode.local")
+          url.searchParams.set("location[directory]", directory)
+          const response = await server.fetch(
+            url,
+            body && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+          )
+          expect(response.status).toBe(200)
+          return ((await response.json()) as { data?: unknown }).data
+        })
+      })
+    const last = "/api/experimental/model/last"
+
+    yield* request(repository, last, { providerID: "alpha", id: "first", variant: "high" })
+    yield* request(other, last, { providerID: "alpha", id: "second" })
+    expect(yield* request(repository, last)).toEqual({ providerID: "alpha", id: "first", variant: "high" })
+    expect(yield* request(worktree, last)).toEqual({ providerID: "alpha", id: "first", variant: "high" })
+    expect(yield* request(other, last)).toEqual({ providerID: "alpha", id: "second" })
+    // A project that never picked one starts on the model picked last anywhere.
+    expect(yield* request(fresh, last)).toEqual({ providerID: "alpha", id: "second" })
+
+    // A model picked in another client whose provider this Location lacks: no default, not the newest release. The
+    // projects that picked one keep it.
+    const tui = createModelPreferenceRepository(path.join(state, "model.json"))
     yield* Effect.promise(() => tui.addRecent({ providerID: "gone", modelID: "elsewhere" }))
-    expect((yield* request(last)).body).toMatchObject({ data: null })
-    expect((yield* request("/api/model/default")).body.data).toBeNull()
+    expect(yield* request(fresh, last)).toBeNull()
+    expect(yield* request(fresh, "/api/model/default")).toBeNull()
+    expect(yield* request(worktree, last)).toEqual({ providerID: "alpha", id: "first", variant: "high" })
   }),
 )

@@ -7,6 +7,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { ModelLast } from "@opencode/core/model-last"
+import { ModelPreferenceStore } from "@opencode/core/model-preference-store"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
@@ -177,6 +178,70 @@ describe("ModelLast.select", () => {
     }),
   )
 
+  it.effect("runs the model picked last in the project, with its own variant and speed, ahead of any other pick", () =>
+    Effect.sync(() => {
+      const opus = info(copilot, "claude-opus-5.5", { variants: ["high", "xhigh"] })
+      const base = info("openai", "gpt-5.5", { variants: ["low", "high"] })
+      const fast = {
+        ...info("openai", "gpt-5.5-fast", { variants: ["low", "high"] }),
+        experimental: { speed: { base: base.id, id: "fast", faster: true } },
+      }
+      const value = snapshot([opus, base, fast])
+      const saved = preference({
+        recent: [ref(copilot, "claude-opus-5.5"), ref("openai", "gpt-5.5")],
+        variant: { "github-copilot/claude-opus-5.5": "xhigh", "openai/gpt-5.5": "high" },
+        speed: { "openai/gpt-5.5": "fast" },
+      })
+      expect(
+        ModelLast.select(value, saved, text, { providerID: "openai", modelID: "gpt-5.5", variant: "low" }),
+      ).toEqual({ chosen: true, model: base, variant: Model.VariantID.make("low") })
+      // The project's default variant and standard speed stay its own, whatever was saved for the model elsewhere.
+      expect(ModelLast.select(value, saved, text, { providerID: "openai", modelID: "gpt-5.5" })).toEqual({
+        chosen: true,
+        model: base,
+        variant: undefined,
+      })
+      expect(
+        ModelLast.select(value, saved, text, { providerID: "openai", modelID: "gpt-5.5-fast", variant: "high" }),
+      ).toEqual({ chosen: true, model: fast, variant: Model.VariantID.make("high") })
+      // A project that picked none runs the model picked last anywhere.
+      expect(ModelLast.select(value, saved, text)).toEqual({
+        chosen: true,
+        model: opus,
+        variant: Model.VariantID.make("xhigh"),
+      })
+      // The configured default still comes first.
+      expect(
+        ModelLast.select(snapshot([opus, base], { providerID: copilot, modelID: "claude-opus-5.5" }), saved, text, {
+          providerID: "openai",
+          modelID: "gpt-5.5",
+        }).model,
+      ).toBe(opus)
+    }),
+  )
+
+  it.effect("runs a project's pick through another provider when its own is gone, never another pick", () =>
+    Effect.sync(() => {
+      const pick = { providerID: prodsec, modelID: "claude-mythos-5-2", variant: "high" }
+      const saved = preference({ recent: [ref(copilot, "claude-opus-5.5")] })
+      const opus = info(copilot, "claude-opus-5.5")
+      const standIn = info(gateway, "claude-mythos-5-2", { variants: ["high"] })
+      expect(ModelLast.select(snapshot([opus, standIn]), saved, text, pick)).toEqual({
+        chosen: true,
+        model: standIn,
+        variant: Model.VariantID.make("high"),
+      })
+      // A variant the stand-in lacks runs its default.
+      const plain = info(gateway, "claude-mythos-5-2")
+      expect(ModelLast.select(snapshot([opus, plain]), saved, text, pick)).toEqual({
+        chosen: true,
+        model: plain,
+        variant: undefined,
+      })
+      expect(ModelLast.select(snapshot([opus]), saved, text, pick)).toEqual({ chosen: true })
+    }),
+  )
+
   it.effect("runs the model at the speed saved for it, with the variant saved for its standard speed", () =>
     Effect.sync(() => {
       const base = info("openai", "gpt-5.5", { variants: ["high"] })
@@ -311,6 +376,115 @@ describe("ModelLast", () => {
       }),
     ),
   )
+
+  it.live("keeps the model each project picked last, which its sessions and every client start on", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const state = tmp.path
+        const models = [
+          [copilot, "claude-opus-5.5", ["high", "xhigh"]],
+          [prodsec, "claude-mythos-5-2", ["high", "max"]],
+        ] as const
+        const inProject = <A, E>(project: string, body: Effect.Effect<A, E, LayerNode.Output<typeof graph>>) =>
+          catalog(models).pipe(Effect.andThen(body), Effect.provide(projectGraph(state, project)))
+        const answer = (project: string) =>
+          inProject(
+            project,
+            Effect.gen(function* () {
+              const last = yield* ModelLast.Service
+              const catalog = yield* Model.Service
+              const runner = yield* SessionRunnerModel.Service
+              const model = yield* catalog.default()
+              const run = yield* runner.select(session(), catalog.available)
+              return {
+                providerID: model?.providerID,
+                id: model?.id,
+                variant: model && (yield* last.variant(model)),
+                run: { providerID: run.info.providerID, id: run.info.id, variant: run.variant },
+              }
+            }),
+          )
+        const expected = (providerID: string, id: string, variant?: string) => {
+          const model = {
+            providerID: Provider.ID.make(providerID),
+            id: Model.ID.make(id),
+            variant: variant === undefined ? undefined : Model.VariantID.make(variant),
+          }
+          return { ...model, run: model }
+        }
+
+        yield* inProject("emacs", pick(copilot, "claude-opus-5.5", "xhigh"))
+        yield* inProject("security", pick(prodsec, "claude-mythos-5-2", "high"))
+        // Another project picks Opus at another effort: model.json now saves high for it.
+        yield* inProject("other", pick(copilot, "claude-opus-5.5", "high"))
+        expect(yield* answer("emacs")).toEqual(expected(copilot, "claude-opus-5.5", "xhigh"))
+        expect(yield* answer("security")).toEqual(expected(prodsec, "claude-mythos-5-2", "high"))
+        // A project that never picked one runs the model picked last anywhere, with the variant saved for it.
+        expect(yield* answer("new")).toEqual(expected(copilot, "claude-opus-5.5", "high"))
+
+        // The default effort picked in a project stays its own.
+        yield* inProject("emacs", pick(copilot, "claude-opus-5.5"))
+        expect(yield* answer("emacs")).toEqual(expected(copilot, "claude-opus-5.5"))
+        expect(yield* Effect.promise(() => Bun.file(path.join(state, "model-project.json")).json())).toEqual({
+          emacs: { providerID: copilot, modelID: "claude-opus-5.5", directory: path.join(state, "emacs") },
+          security: {
+            providerID: prodsec,
+            modelID: "claude-mythos-5-2",
+            variant: "high",
+            directory: path.join(state, "security"),
+          },
+          other: {
+            providerID: copilot,
+            modelID: "claude-opus-5.5",
+            variant: "high",
+            directory: path.join(state, "other"),
+          },
+        })
+      }),
+    ),
+  )
+
+  it.live("drops what it cannot read in model-project.json, and keeps the rest when it writes", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const file = path.join(tmp.path, "model-project.json")
+        const run = <A, E>(use: (store: ModelPreferenceStore.Interface) => Effect.Effect<A, E>) =>
+          ModelPreferenceStore.Service.use(use).pipe(
+            Effect.provide(
+              AppNodeBuilder.build(LayerNode.group([ModelPreferenceStore.node]), [
+                Global.node.replace(Global.layerWith({ state: tmp.path })),
+              ]),
+            ),
+          )
+        expect(yield* run((store) => store.projectPick("missing"))).toBeUndefined()
+        yield* Effect.promise(() => Bun.write(file, "not json"))
+        expect(yield* run((store) => store.projectPick("broken"))).toBeUndefined()
+        yield* Effect.promise(() =>
+          Bun.write(
+            file,
+            JSON.stringify({
+              kept: { providerID: copilot, modelID: "claude-opus-5.5", variant: "high", directory: "/kept" },
+              unnamed: { providerID: copilot },
+              empty: { providerID: "", modelID: "claude-opus-5.5" },
+            }),
+          ),
+        )
+        expect(yield* run((store) => store.projectPick("kept"))).toEqual({
+          providerID: copilot,
+          modelID: "claude-opus-5.5",
+          variant: "high",
+        })
+        expect(yield* run((store) => store.projectPick("unnamed"))).toBeUndefined()
+        yield* run((store) =>
+          store.saveProjectPick("added", "/added", { providerID: prodsec, modelID: "claude-mythos-5-2" }),
+        )
+        expect(yield* Effect.promise(() => Bun.file(file).json())).toEqual({
+          kept: { providerID: copilot, modelID: "claude-opus-5.5", variant: "high", directory: "/kept" },
+          added: { providerID: prodsec, modelID: "claude-mythos-5-2", directory: "/added" },
+        })
+      }),
+    ),
+  )
 })
 
 describe("session runner fallback", () => {
@@ -405,6 +579,23 @@ function withState<A, E>(body: (state: string) => Effect.Effect<A, E, LayerNode.
       ),
     ),
   )
+}
+
+/** The graph of a Location in PROJECT, whose main checkout is a directory of that name in STATE. */
+function projectGraph(state: string, project: string) {
+  const directory = AbsolutePath.make(path.join(state, project))
+  return AppNodeBuilder.build(graph, [
+    Location.node.replace(
+      Layer.succeed(
+        Location.Service,
+        Location.Service.of({
+          ...location({ directory }),
+          project: { id: Project.ID.make(project), directory, canonical: directory },
+        }),
+      ),
+    ),
+    Global.node.replace(Global.layerWith({ state })),
+  ])
 }
 
 function catalog(entries: ReadonlyArray<readonly [string, string, readonly string[], number?]>) {
