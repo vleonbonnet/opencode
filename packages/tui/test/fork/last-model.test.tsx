@@ -18,15 +18,42 @@ test("starts a new session on the server's last model, with its variant, instead
   expect(server.locations).toContain(directory)
 })
 
-test("keeps a variant saved for the model ahead of the server's", async () => {
+test("starts on the server's answer whole, ahead of the variant and speed model.json saved for the model", async () => {
   const server = lastModel({ providerID: "provider", id: "second", variant: "high" })
   await using setup = await renderLocal({
-    models: [model("first"), model("second", ["low", "high"])],
-    preferences: { variant: { "provider/second": "low" } },
+    models: [
+      model("first"),
+      model("second", ["low", "high"]),
+      {
+        ...model("second-fast", ["low", "high"]),
+        experimental: { speed: { base: "second", id: "fast", faster: true } },
+      },
+    ],
+    // Saved for another project: the server's answer is this one's pick.
+    preferences: { variant: { "provider/second": "low" }, speed: { "provider/second": "fast" } },
     fetch: server.fetch,
   })
   await until(() => setup.local.model.selection()?.modelID === "second")
-  expect(setup.local.model.selection()?.variant).toBe("low")
+  expect(setup.local.model.selection()).toEqual({ providerID: "provider", modelID: "second", variant: "high" })
+})
+
+test("records the picks made here for the project of the current Location", async () => {
+  const server = lastModel({ providerID: "provider", id: "first" })
+  await using setup = await renderLocal({
+    models: [model("first"), model("second", ["low", "high"])],
+    fetch: server.fetch,
+  })
+  await until(() => setup.local.model.current()?.modelID === "first")
+  setup.local.model.set({ providerID: "provider", modelID: "second" }, { recent: true })
+  await until(() => server.picks.length === 1)
+  expect(server.picks[0]).toEqual({ location: directory, body: { providerID: "provider", id: "second" } })
+  await until(() => setup.local.model.current()?.modelID === "second")
+  setup.local.model.variant.set("high")
+  await until(() => server.picks.length === 2)
+  expect(server.picks[1]).toEqual({
+    location: directory,
+    body: { providerID: "provider", id: "second", variant: "high" },
+  })
 })
 
 test("follows the server's answer when models change and when model.json changes", async () => {
@@ -90,13 +117,21 @@ test("walks its recent models as before when the server has no last model route"
   expect(setup.local.model.current()?.modelID).toBe("second")
 })
 
+// Answers as the server does for one project: a pick recorded becomes its answer.
 function lastModel(answer: { providerID: string; id: string; variant?: string } | null) {
   const server = {
     answer,
     locations: [] as string[],
-    fetch(url: URL) {
+    picks: [] as { location: string; body: { providerID: string; id: string; variant?: string } }[],
+    async fetch(url: URL, request: Request) {
       if (url.pathname !== route) return
       const location = url.searchParams.get("location[directory]") ?? directory
+      if (request.method === "POST") {
+        const body = (await request.json()) as { providerID: string; id: string; variant?: string }
+        server.picks.push({ location, body })
+        server.answer = body
+        return json({ location: { directory: location }, data: server.answer })
+      }
       server.locations.push(location)
       return json({ location: { directory: location }, data: server.answer })
     },

@@ -278,6 +278,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       }
 
       function preferredSelection(model: ModelPreferenceModel): ModelSelection {
+        const answered = lastModel.selection(model)
+        if (answered) return answered
         // A model runs at the speed last used with it.
         const speed = preferences.speed[modelPreferenceKey(model)]
         const remembered = speed && speeds(model).find((item) => item.experimental?.speed?.id === speed)
@@ -517,6 +519,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           if (!selectModel({ ...next })) return
           setPreferences("recent", recentModels(next, preferences.recent))
           void repository.addRecent(next).catch(() => undefined)
+          lastModel.record(currentSelection())
         },
         set(model: { providerID: string; modelID: string }, options?: { recent?: boolean }) {
           batch(() => {
@@ -525,6 +528,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             if (options?.recent) {
               setPreferences("recent", recentModels(model, preferences.recent))
               void repository.addRecent(model).catch(() => undefined)
+              lastModel.record(currentSelection())
             }
           })
         },
@@ -561,6 +565,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             const standard = standardModel(m)
             setPreferences("variant", modelPreferenceKey(standard), value ?? "default")
             void repository.saveVariant(standard, value).catch(() => undefined)
+            lastModel.record({ ...m, variant: normalizeModelVariant(value) })
           },
           cycle() {
             const variants = this.list()
@@ -604,6 +609,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             batch(() => {
               setPreferences("speed", modelPreferenceKey(standard), value)
               void repository.saveSpeed(standard, value).catch(() => undefined)
+              lastModel.record({ ...m, modelID: target })
               if (route.data.type === "session") return setSessionDraft(route.data.sessionID, { ...m, modelID: target })
               // A new session starts on the model, which runs at the speed just saved for it.
               const current = agent.current()
