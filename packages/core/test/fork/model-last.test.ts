@@ -444,6 +444,41 @@ describe("ModelLast", () => {
     ),
   )
 
+  it.live("tells the variant each model runs with when a client chooses it without one", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const models = [
+          [copilot, "claude-opus-5.5", ["high", "xhigh"]],
+          [prodsec, "claude-mythos-5-2", ["high", "max"]],
+          [fireworks, "inkling-2-mini", []],
+        ] as const
+        const inProject = <A, E>(project: string, body: Effect.Effect<A, E, LayerNode.Output<typeof graph>>) =>
+          catalog(models).pipe(Effect.andThen(body), Effect.provide(projectGraph(tmp.path, project)))
+        const variants = (project: string) =>
+          inProject(
+            project,
+            ModelLast.Service.use((last) => last.variants()).pipe(
+              Effect.map((value): Record<string, string> => ({ ...value })),
+            ),
+          )
+        yield* inProject("emacs", pick(copilot, "claude-opus-5.5", "xhigh"))
+        yield* inProject("security", pick(prodsec, "claude-mythos-5-2", "high"))
+        yield* inProject("other", pick(copilot, "claude-opus-5.5", "high"))
+        // A project's own pick keeps its variant; any other model runs the one saved for it.
+        expect(yield* variants("emacs")).toEqual({
+          "github-copilot/claude-opus-5.5": "xhigh",
+          "prodsec-gateway/claude-mythos-5-2": "high",
+        })
+        expect(yield* variants("security")).toEqual({
+          "github-copilot/claude-opus-5.5": "high",
+          "prodsec-gateway/claude-mythos-5-2": "high",
+        })
+        yield* inProject("security", pick(prodsec, "claude-mythos-5-2", "default"))
+        expect(yield* variants("new")).toEqual({ "github-copilot/claude-opus-5.5": "high" })
+      }),
+    ),
+  )
+
   it.live("drops what it cannot read in model-project.json, and keeps the rest when it writes", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {

@@ -53,4 +53,25 @@ export const set = HttpApiEndpoint.post("model.last.set", "/api/experimental/mod
     }),
   )
 
+// Plain strings: the generated clients type a record's values without the variant's brand.
+const Variants = Schema.Record(Schema.String, Schema.String).annotate({
+  description:
+    "The variant each model this Location offers runs with when a client chooses the model without one, by providerID/id. A model without an entry runs its default.",
+})
+
+export const variants = HttpApiEndpoint.get("model.variants.get", "/api/experimental/model/variants", {
+  query: LocationQuery,
+  success: Location.response(Variants),
+  error: ServiceUnavailableError,
+})
+  .annotateMerge(locationQueryOpenApi)
+  .annotateMerge(
+    OpenApi.annotations({
+      identifier: "experimental.model.variants.get",
+      summary: "Get the variants of chosen models",
+      description:
+        "Experimental: may change without compatibility guarantees. The variant, such as the reasoning effort, each model this Location offers runs with when a client chooses the model without naming one: the variant the last model runs with, for that model; the variant picked with this project's last model, for that model; else the variant saved for the model, as the TUI's model picker saves it. A model without an entry runs its default. Clients refresh it on model.updated.",
+    }),
+  )
+
 export * as ModelLastEndpoint from "./model-last.js"

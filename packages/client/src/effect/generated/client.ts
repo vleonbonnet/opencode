@@ -128,6 +128,8 @@ import type {
   ExperimentalModelLastGetOutput,
   ExperimentalModelLastSetInput,
   ExperimentalModelLastSetOutput,
+  ExperimentalModelVariantsGetInput,
+  ExperimentalModelVariantsGetOutput,
   ExperimentalGenerateTextInput,
   ExperimentalGenerateTextOutput,
   ExperimentalGenerateImageInput,
@@ -1078,8 +1080,15 @@ const EndpointExperimentalModelLastSet = (raw: RawClient["server.model"]) => (in
     }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointExperimentalModelVariantsGet =
+  (raw: RawClient["server.model"]) => (input?: ExperimentalModelVariantsGetInput) =>
+    preserveEffect<ExperimentalModelVariantsGetOutput>()(
+      raw["model.variants.get"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const adaptGroupExperimentalModel = (raw: RawClient["server.model"]) => ({
   last: { get: EndpointExperimentalModelLastGet(raw), set: EndpointExperimentalModelLastSet(raw) },
+  variants: { get: EndpointExperimentalModelVariantsGet(raw) },
 })
 
 const EndpointExperimentalGenerateText =

@@ -142,6 +142,9 @@ it.live("keeps the last model of each project, which the worktrees of a reposito
     expect(yield* request(other, last)).toEqual({ providerID: "alpha", id: "second" })
     // A project that never picked one starts on the model picked last anywhere.
     expect(yield* request(fresh, last)).toEqual({ providerID: "alpha", id: "second" })
+    // A model chosen without a variant runs the one its project picked, else the one saved for it.
+    expect(yield* request(worktree, "/api/experimental/model/variants")).toEqual({ "alpha/first": "high" })
+    expect(yield* request(other, "/api/experimental/model/variants")).toEqual({ "alpha/first": "high" })
 
     // A model picked in another client whose provider this Location lacks: no default, not the newest release. The
     // projects that picked one keep it.

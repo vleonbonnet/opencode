@@ -4595,6 +4595,12 @@ export type ExperimentalModelLastSetInput = {
 
 export type ExperimentalModelLastSetOutput = { location: LocationPublicRef; data: ModelRef | null }
 
+export type ExperimentalModelVariantsGetInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalModelVariantsGetOutput = { location: LocationPublicRef; data: { [x: string]: string } }
+
 export type ExperimentalGenerateTextInput = {
   readonly prompt: string
   readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined

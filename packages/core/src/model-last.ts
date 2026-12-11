@@ -81,6 +81,11 @@ export interface Interface {
   /** The variant MODEL runs with as this Location's default. */
   readonly variant: (model: Model.Info) => Effect.Effect<Model.VariantID | undefined>
   /**
+   * The variant each model this Location offers runs with when a client chooses it without one, by `providerID/id`:
+   * the one picked with it in this project, else the one saved for it. A model without an entry runs its default.
+   */
+  readonly variants: () => Effect.Effect<Readonly<Record<string, Model.VariantID>>>
+  /**
    * Records a user's pick of a model this Location offers, with its variant: as the pick of the Location's project,
    * and in model.json as the TUI's model picker records it. Tells clients that every Location's default may have
    * changed.
@@ -105,8 +110,25 @@ export const layer = Layer.effect(
       const value = snapshot ?? (yield* source.read())
       const preference = yield* store.load()
       const pick = yield* store.projectPick(location.project.id)
-      return { value, preference, selection: select(value, preference, source.text, pick) }
+      return { value, preference, pick, selection: select(value, preference, source.text, pick) }
     })
+    // The variant MODEL runs with when a client chooses it without one: the rule's own when it is the rule's answer,
+    // the one picked with it when it is the project's pick, else the one saved for it.
+    const runs = (
+      current: {
+        value: Snapshot
+        preference: ModelPreference
+        pick?: ModelPreferenceStore.ProjectPick
+        selection: Selection
+      },
+      model: Model.Info,
+    ) => {
+      const named = modelPreferenceKey(key(model))
+      const selected = current.selection.model
+      if (selected && modelPreferenceKey(key(selected)) === named) return current.selection.variant
+      if (current.pick && modelPreferenceKey(current.pick) === named) return pickedVariant(model, current.pick)
+      return savedVariant(current.value, current.preference, model)
+    }
     return Service.of({
       bind: (read, text) => {
         catalog = { read, text }
@@ -116,11 +138,17 @@ export const layer = Layer.effect(
       }),
       variant: Effect.fn("ModelLast.variant")(function* (model: Model.Info) {
         const current = yield* answer()
-        if (!current) return undefined
-        const selected = current.selection.model
-        if (selected && modelPreferenceKey(key(selected)) === modelPreferenceKey(key(model)))
-          return current.selection.variant
-        return savedVariant(current.value, current.preference, model)
+        return current && runs(current, model)
+      }),
+      variants: Effect.fn("ModelLast.variants")(function* () {
+        const current = yield* answer()
+        if (!current) return {}
+        return Object.fromEntries(
+          current.value.available.flatMap((model) => {
+            const variant = runs(current, model)
+            return variant === undefined ? [] : [[modelPreferenceKey(key(model)), variant] as const]
+          }),
+        )
       }),
       record: Effect.fn("ModelLast.record")(function* (ref: Model.Ref) {
         const source = catalog

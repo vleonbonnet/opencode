@@ -122,6 +122,8 @@ import type {
   ExperimentalModelLastGetOutput,
   ExperimentalModelLastSetInput,
   ExperimentalModelLastSetOutput,
+  ExperimentalModelVariantsGetInput,
+  ExperimentalModelVariantsGetOutput,
   ExperimentalGenerateTextInput,
   ExperimentalGenerateTextOutput,
   ExperimentalGenerateImageInput,
@@ -1346,6 +1348,20 @@ export function make(options: ClientOptions) {
                 path: `/api/experimental/model/last`,
                 query: { location: input["location"] },
                 body: { providerID: input["providerID"], id: input["id"], variant: input["variant"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 503],
+                empty: false,
+              },
+              requestOptions,
+            ),
+        },
+        variants: {
+          get: (input?: ExperimentalModelVariantsGetInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalModelVariantsGetOutput>(
+              {
+                method: "GET",
+                path: `/api/experimental/model/variants`,
+                query: { location: input?.["location"] },
                 successStatus: 200,
                 declaredStatuses: [400, 401, 404, 503],
                 empty: false,

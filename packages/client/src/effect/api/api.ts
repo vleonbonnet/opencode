@@ -1615,11 +1615,23 @@ export type ExperimentalModelLastSetOperation<E = never> = (
   input: ExperimentalModelLastSetInput,
 ) => Effect.Effect<ExperimentalModelLastSetOutput, E>
 
+export type ExperimentalModelVariantsGetInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalModelVariantsGetOutput = {
+  readonly location: Location.PublicRef
+  readonly data: { readonly [x: string]: string }
+}
+export type ExperimentalModelVariantsGetOperation<E = never> = (
+  input?: ExperimentalModelVariantsGetInput,
+) => Effect.Effect<ExperimentalModelVariantsGetOutput, E>
+
 export interface ExperimentalModelApi<E = never> {
   readonly last: {
     readonly get: ExperimentalModelLastGetOperation<E>
     readonly set: ExperimentalModelLastSetOperation<E>
   }
+  readonly variants: { readonly get: ExperimentalModelVariantsGetOperation<E> }
 }
 
 export type ExperimentalGenerateTextInput = { readonly prompt: string; readonly model?: Model.Ref | undefined }

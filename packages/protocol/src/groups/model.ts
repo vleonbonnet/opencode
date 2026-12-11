@@ -31,7 +31,7 @@ export const ModelGroup = HttpApiGroup.make("server.model")
         }),
       ),
   )
-  .add(ModelLastEndpoint.get, ModelLastEndpoint.set)
+  .add(ModelLastEndpoint.get, ModelLastEndpoint.set, ModelLastEndpoint.variants)
   .add(
     HttpApiEndpoint.get("model.default", "/api/model/default", {
       query: LocationQuery,

@@ -20,6 +20,15 @@ const current = Effect.gen(function* () {
 
 export const get = () => response(current)
 
+export const variants = () =>
+  response(
+    Effect.gen(function* () {
+      yield* PluginReadiness.wait
+      const last = yield* ModelLast.Service
+      return yield* last.variants()
+    }),
+  )
+
 export const set = (pick: { readonly providerID: string; readonly id: string; readonly variant?: string }) =>
   Effect.gen(function* () {
     yield* PluginReadiness.wait

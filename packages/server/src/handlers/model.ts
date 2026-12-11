@@ -20,6 +20,7 @@ export const ModelHandler = HttpApiBuilder.group(Api, "server.model", (handlers)
       )
       .handle("model.last.get", ModelLastHandler.get)
       .handle("model.last.set", (ctx) => ModelLastHandler.set(ctx.payload))
+      .handle("model.variants.get", ModelLastHandler.variants)
       .handle(
         "model.default",
         Effect.fnUntraced(function* () {
