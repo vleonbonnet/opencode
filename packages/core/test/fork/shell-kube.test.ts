@@ -16,49 +16,52 @@ import { ShellPolicy } from "@opencode/core/shell/policy"
 const home = "/home/val"
 const staging = "https://api.staging.example.test"
 const prod = "https://api.prod.example.test"
-const view = path.join(home, ".kube", "view")
-// The kubeconfigs of the tests, by the KUBECONFIG list kubectl would merge: a personal staging one, a prod one, and a
-// view one holding both clusters, staging current.
-const configs: Record<string, ShellKube.Config> = {
-  [path.join(home, ".kube", "staging")]: {
-    "current-context": "staging",
-    contexts: [{ name: "staging", context: { cluster: "staging" } }],
-    clusters: [{ name: "staging", cluster: { server: staging } }],
-  },
-  [path.join(home, ".kube", "prod")]: {
-    "current-context": "prod",
-    contexts: [{ name: "prod", context: { cluster: "prod" } }],
-    clusters: [{ name: "prod", cluster: { server: `${prod}/` } }],
-  },
-  [view]: {
-    "current-context": "view-staging",
-    contexts: [
-      { name: "view-staging", context: { cluster: "staging" } },
-      { name: "view-prod", context: { cluster: "prod" } },
-    ],
-    clusters: [
-      { name: "staging", cluster: { server: staging } },
-      { name: "prod", cluster: { server: prod } },
-    ],
-  },
-  [path.join(home, ".kube", "config")]: { "current-context": "", contexts: [], clusters: [] },
-}
 
-// kubectl's merge of a KUBECONFIG list, of the files above: the first current context, and every context and cluster.
-const merged = async (list: string): Promise<ShellKube.Config | undefined> => {
-  const files = list.split(path.delimiter).flatMap((file) => (configs[file] ? [configs[file]] : []))
-  if (files.length === 0) return undefined
-  return {
-    "current-context": files.find((file) => file["current-context"])?.["current-context"] ?? "",
-    contexts: files.flatMap((file) => file.contexts ?? []),
-    clusters: files.flatMap((file) => file.clusters ?? []),
+// The kubeconfigs of the tests in HOME's .kube, by the KUBECONFIG list kubectl would merge: a personal staging one, a
+// prod one, and a view one holding both clusters, staging current. PATHS is the path module of the system they are on.
+function kubeconfigs(paths: typeof path.posix, home: string) {
+  const file = (name: string) => paths.join(home, ".kube", name)
+  const configs: Record<string, ShellKube.Config> = {
+    [file("staging")]: {
+      "current-context": "staging",
+      contexts: [{ name: "staging", context: { cluster: "staging" } }],
+      clusters: [{ name: "staging", cluster: { server: staging } }],
+    },
+    [file("prod")]: {
+      "current-context": "prod",
+      contexts: [{ name: "prod", context: { cluster: "prod" } }],
+      clusters: [{ name: "prod", cluster: { server: `${prod}/` } }],
+    },
+    [file("view")]: {
+      "current-context": "view-staging",
+      contexts: [
+        { name: "view-staging", context: { cluster: "staging" } },
+        { name: "view-prod", context: { cluster: "prod" } },
+      ],
+      clusters: [
+        { name: "staging", cluster: { server: staging } },
+        { name: "prod", cluster: { server: prod } },
+      ],
+    },
+    [file("config")]: { "current-context": "", contexts: [], clusters: [] },
   }
+  // kubectl's merge of a KUBECONFIG list, of the files above: the first current context, and every context and cluster.
+  const merged = async (list: string): Promise<ShellKube.Config | undefined> => {
+    const files = list.split(paths.delimiter).flatMap((item) => (configs[item] ? [configs[item]] : []))
+    if (files.length === 0) return undefined
+    return {
+      "current-context": files.find((item) => item["current-context"])?.["current-context"] ?? "",
+      contexts: files.flatMap((item) => item.contexts ?? []),
+      clusters: files.flatMap((item) => item.clusters ?? []),
+    }
+  }
+  return { file, configs, merged }
 }
 
-const writes = async (
-  command: string,
-  env: Record<string, string> = { KUBECONFIG: path.join(home, ".kube", "staging") },
-) => {
+const posix = kubeconfigs(path.posix, home)
+const view = posix.file("view")
+
+const writes = async (command: string, env: Record<string, string> = { KUBECONFIG: posix.file("staging") }) => {
   const shell = "/bin/bash"
   const scanned = await Effect.runPromise(ShellParse.scan(command, shell, "/work", { home }))
   return ShellKube.writes(
@@ -69,7 +72,8 @@ const writes = async (
       home,
       env,
       moves: scanned.directories.length > 0,
-      view: merged,
+      view: posix.merged,
+      platform: "linux",
     },
   )
 }
@@ -142,7 +146,10 @@ describe("ShellKube.writes", () => {
     for (const command of [
       "KUBECONFIG=$OTHER kubectl delete pod x",
       "kubectl --kubeconfig $OTHER delete pod x",
+      "kubectl --kubeconfig=$OTHER delete pod x",
       "kubectl --server $SERVER delete pod x",
+      "kubectl --server=$SERVER delete pod x",
+      "kubectl -s$SERVER delete pod x",
       "ssh host kubectl delete pod x",
       "cd sub && KUBECONFIG=relative kubectl delete pod x",
       "kubectl --kubeconfig ~/.kube/missing delete pod x",
@@ -151,6 +158,7 @@ describe("ShellKube.writes", () => {
       expect(await servers(command), command).toContain(ShellKube.UNKNOWN)
     expect(await servers("kubectl $VERB pod x")).toEqual([staging])
     expect(await servers("kubectl --context $NAME delete pod x", { KUBECONFIG: view })).toEqual([prod, staging])
+    expect(await servers("kubectl --context=$NAME delete pod x", { KUBECONFIG: view })).toEqual([prod, staging])
   })
 
   test("a command behind runners counts once", async () => {
@@ -166,8 +174,102 @@ describe("ShellKube.writes", () => {
       view: async () => {
         throw new Error("read another machine's kubeconfig")
       },
+      platform: "linux",
     })
     expect(found).toEqual([{ command: "kubectl delete pod x", servers: [ShellKube.UNKNOWN] }])
+  })
+})
+
+describe("ShellKube.writes on Windows", () => {
+  const userHome = "C:\\Users\\val"
+  const windows = kubeconfigs(path.win32, userHome)
+  const bash = "C:\\tools\\msys64\\usr\\bin\\bash.exe"
+  // MSYS2's mount table: each drive is a directory of /, and the rest of / is the installation's.
+  const msys = async (items: readonly string[]) =>
+    items.map((item) => {
+      const drive = /^\/([a-z])(?=\/|$)(.*)$/i.exec(item)
+      if (drive) return `${drive[1].toUpperCase()}:${drive[2] || "\\"}`.replaceAll("/", "\\")
+      return `C:\\tools\\msys64${item}`.replaceAll("/", "\\")
+    })
+  const servers = async (
+    command: string,
+    options: { shell?: string; env?: Record<string, string>; windowsPaths?: ShellKube.Options["windowsPaths"] } = {},
+  ) =>
+    (
+      await ShellKube.writes([command], {
+        shell: options.shell ?? bash,
+        cwd: "C:\\work",
+        home: userHome,
+        env: options.env ?? { KUBECONFIG: windows.file("staging") },
+        view: windows.merged,
+        platform: "win32",
+        windowsPaths: options.windowsPaths ?? msys,
+      })
+    ).flatMap((item) => item.servers)
+
+  test("a write reaches the current context of the Windows kubeconfig the command inherits", async () => {
+    expect(await servers("kubectl delete pod x")).toEqual([staging])
+    expect(await servers("kubectl delete pod x", { env: {} })).toEqual([ShellKube.UNKNOWN])
+    expect(
+      await servers("kubectl delete pod x", { env: { KUBECONFIG: `${windows.file("prod")};${windows.file("view")}` } }),
+    ).toEqual([prod])
+  })
+
+  test("a kubeconfig a bash command names reaches the files MSYS hands kubectl", async () => {
+    for (const command of [
+      "KUBECONFIG=~/.kube/prod kubectl delete pod x",
+      "export KUBECONFIG=$HOME/.kube/prod; kubectl delete pod x",
+      "KUBECONFIG=/c/Users/val/.kube/prod kubectl delete pod x",
+      "KUBECONFIG=~/.kube/prod:/c/Users/val/.kube/staging kubectl delete pod x",
+      "KUBECONFIG='C:\\Users\\val\\.kube\\prod' kubectl delete pod x",
+      "KUBECONFIG='C:/Users/val/.kube/prod;C:/Users/val/.kube/staging' kubectl delete pod x",
+      "kubectl --kubeconfig /c/Users/val/.kube/view --context view-prod delete pod x",
+      "kubectl --kubeconfig='C:\\Users\\val\\.kube\\view' --context=view-prod delete pod x",
+    ])
+      expect(await servers(command), command).toContain(prod)
+  })
+
+  test("a bash list MSYS leaves as written, or a path it cannot convert, reaches an unknown cluster", async () => {
+    for (const command of [
+      // MSYS converts a list only when each of its paths is absolute: kubectl then reads one path that does not exist.
+      "KUBECONFIG=/c/Users/val/.kube/prod:relative kubectl delete pod x",
+      "KUBECONFIG=~/.kube/prod:C:/Users/val/.kube/prod kubectl delete pod x",
+      "KUBECONFIG=/home/val/.kube/prod kubectl delete pod x",
+    ]) {
+      expect(await servers(command), command).toContain(ShellKube.UNKNOWN)
+      expect(await servers(command), command).not.toContain(prod)
+    }
+    expect(
+      await servers("KUBECONFIG=/c/Users/val/.kube/prod kubectl delete pod x", { windowsPaths: async () => undefined }),
+    ).toEqual([staging, ShellKube.UNKNOWN])
+  })
+
+  test("PowerShell names Windows paths as it reads them, and what it expands is unknown", async () => {
+    const powershell = {
+      shell: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+      windowsPaths: async () => {
+        throw new Error("PowerShell hands kubectl the paths as written")
+      },
+    }
+    for (const command of [
+      `kubectl --kubeconfig ${windows.file("view")} --context view-prod delete pod x`,
+      `& 'C:\\Program Files\\kubectl.exe' --kubeconfig '${windows.file("view")}' --context=view-prod delete pod x`,
+      `kubectl.exe --kubeconfig=${windows.file("prod")} apply -f x`,
+    ])
+      expect(await servers(command, powershell), command).toEqual([prod])
+    for (const command of [
+      `$env:KUBECONFIG = '${windows.file("prod")}'; kubectl delete pod x`,
+      "kubectl --kubeconfig $env:K delete pod x",
+      "kubectl --kubeconfig ~\\.kube\\prod delete pod x",
+      'kubectl --kubeconfig "$HOME\\.kube\\prod" delete pod x',
+    ])
+      expect(await servers(command, powershell), command).toContain(ShellKube.UNKNOWN)
+  })
+
+  test("a command WSL's bash runs reaches an unknown cluster", async () => {
+    expect(await servers("kubectl delete pod x", { shell: "C:\\Windows\\System32\\bash.exe" })).toEqual([
+      ShellKube.UNKNOWN,
+    ])
   })
 })
 
@@ -179,8 +281,9 @@ describe("ShellKube.request", () => {
         shell: "/bin/bash",
         cwd: "/work",
         home,
-        env: { KUBECONFIG: path.join(home, ".kube", "staging") },
-        view: async (list) => configs[list],
+        env: { KUBECONFIG: posix.file("staging") },
+        view: async (list) => posix.configs[list],
+        platform: "linux",
       },
       { command: "c" },
     )
@@ -203,6 +306,7 @@ describe("ShellKube.request", () => {
         home,
         env: {},
         view: async () => undefined,
+        platform: "linux",
       }),
     ).toBeUndefined()
   })
@@ -237,15 +341,19 @@ kubectl("ShellPolicy decides Kubernetes writes by the server they reach", () => 
       `  cluster: {server: "${server}"}`,
       "",
     ].join("\n")
-  const decide = async (command: string, rules: Permission.Ruleset) => {
+  const decide = async (
+    command: string | ((directory: string) => string),
+    rules: Permission.Ruleset,
+    shell = "/bin/bash",
+  ) => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "shell-kube-"))
     try {
       await fs.mkdir(path.join(directory, ".kube"))
       await fs.writeFile(path.join(directory, ".kube", "staging"), yaml(staging))
       await fs.writeFile(path.join(directory, ".kube", "prod"), yaml(prod))
       return await ShellPolicy.decide({
-        command,
-        shell: "/bin/bash",
+        command: typeof command === "string" ? command : command(directory),
+        shell,
         cwd: directory,
         rules,
         home: directory,
@@ -255,6 +363,24 @@ kubectl("ShellPolicy decides Kubernetes writes by the server they reach", () => 
       await fs.rm(directory, { recursive: true, force: true })
     }
   }
+
+  // MSYS's cygpath, as Git for Windows and MSYS2 install it beside their bash.
+  const cygpath = process.platform === "win32" ? Bun.which("cygpath") : null
+  const msys = cygpath ? test : test.skip
+  msys("a bash command's MSYS path reaches the cluster MSYS hands kubectl", async () => {
+    const bash = path.join(path.dirname(cygpath!), "bash.exe")
+    const posixPath = (directory: string) => `/${directory[0].toLowerCase()}${directory.slice(2).replaceAll("\\", "/")}`
+    expect(
+      await decide((directory) => `KUBECONFIG=${posixPath(directory)}/.kube/prod kubectl delete pod x`, build, bash),
+    ).toMatchObject({ effect: "ask", resource: prod })
+    expect(
+      await decide(
+        (directory) => `kubectl --kubeconfig ${posixPath(directory)}/.kube/staging delete pod x`,
+        build,
+        bash,
+      ),
+    ).toEqual({ effect: "allow" })
+  })
 
   test("a staging write runs, a prod write asks, and plan denies both", async () => {
     expect(await decide("kubectl delete pod x", build)).toEqual({ effect: "allow" })

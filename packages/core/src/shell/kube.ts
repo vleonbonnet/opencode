@@ -46,6 +46,13 @@ export type Options = {
   readonly moves?: boolean
   /** Reads a KUBECONFIG list as kubectl merges it; undefined when it cannot be read. Tests replace it. */
   readonly view?: (list: string, env: Readonly<Record<string, string | undefined>>) => Promise<Config | undefined>
+  /** The system whose paths the command names, the host's unless a test names another. */
+  readonly platform?: NodeJS.Platform
+  /**
+   * Turns absolute MSYS paths into the Windows paths MSYS hands kubectl, one for each, in order; undefined when it
+   * cannot. Tests replace it.
+   */
+  readonly windowsPaths?: (paths: readonly string[], shell: string) => Promise<readonly string[] | undefined>
 }
 
 const PROGRAMS = new Set(["kubectl", "helm"])
@@ -218,7 +225,7 @@ type Facts = {
 }
 
 function facts(resources: readonly string[], shell: string): Facts {
-  const powershell = /(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$/i.test(shell)
+  const powershell = isPowerShell(shell)
   const result: Facts = {
     programs: [],
     kubeconfigs: [],
@@ -238,6 +245,20 @@ function facts(resources: readonly string[], shell: string): Facts {
     if (name === "HELM_KUBECONTEXT") result.helmContexts.push(known === DYNAMIC ? DYNAMIC : ShellUnwrap.literal(value))
     if (name === "HELM_KUBEAPISERVER") result.helmServers.push(known === DYNAMIC ? DYNAMIC : ShellUnwrap.literal(value))
   }
+  const take = (view: ShellUnwrap.View, command: string, read: (word: string) => Value) => {
+    const name = (ShellUnwrap.CASELESS ? view.name.toLowerCase() : view.name).replace(/\.exe$/, "")
+    if (REMOTE.has(name)) result.remote = true
+    // `env -u KUBECONFIG`, `env --unset=KUBECONFIG` and `env -i` leave the command kubectl's default kubeconfig.
+    if (
+      name === "env" &&
+      view.args.some((arg) => /KUBECONFIG$/.test(arg) || /^(?:-i|--ignore-environment|-)$/.test(arg))
+    )
+      result.unset = true
+    if (!PROGRAMS.has(name)) return
+    const program = parse(name, view, command, read)
+    if (name === "kubectl" && program.verb.startsWith("config ") && !reads(program)) result.mutates = true
+    result.programs.push(program)
+  }
   for (const resource of resources) {
     if (powershell && /\$env:(?:KUBECONFIG|HELM_KUBE)/i.test(resource)) result.kubeconfigs.push(DYNAMIC)
     const scanned = powershell ? ShellScan.scanPowerShell(resource) : ShellScan.statements(resource, "bash")
@@ -249,6 +270,11 @@ function facts(resources: readonly string[], shell: string): Facts {
     }
     const places = "places" in scanned ? (scanned as ShellScan.Statements & { kind: "scanned" }).places : undefined
     for (const item of scanned.commands) {
+      if (powershell) {
+        const found = powershellView(item.words, item.rawWords)
+        if (found) take(found.view, found.command, powershellValue)
+        continue
+      }
       if (item.declaration) {
         for (const statement of ShellUnwrap.declarations(item.rawWords)) {
           if (statement.words[0] === "unset" && statement.words.includes("KUBECONFIG")) result.unset = true
@@ -263,23 +289,32 @@ function facts(resources: readonly string[], shell: string): Facts {
       for (const prefix of places?.get(item)?.assignments ?? []) assign(prefix.raw)
       const found = ShellUnwrap.unwrap(item.rawWords, "bash")
       for (const word of found.assignments) assign(word)
-      for (const view of found.views) {
-        const name = (ShellUnwrap.CASELESS ? view.name.toLowerCase() : view.name).replace(/\.exe$/, "")
-        if (REMOTE.has(name)) result.remote = true
-        // `env -u KUBECONFIG`, `env --unset=KUBECONFIG` and `env -i` leave the command kubectl's default kubeconfig.
-        if (
-          name === "env" &&
-          view.args.some((arg) => /KUBECONFIG$/.test(arg) || /^(?:-i|--ignore-environment|-)$/.test(arg))
-        )
-          result.unset = true
-        if (!PROGRAMS.has(name)) continue
-        const program = parse(name, view, ShellUnwrap.text(view))
-        if (name === "kubectl" && program.verb.startsWith("config ") && !reads(program)) result.mutates = true
-        result.programs.push(program)
-      }
+      for (const view of found.views) take(view, ShellUnwrap.text(view), bashValue)
     }
   }
   return result
+}
+
+// A word's value as bash passes it, or DYNAMIC when only the run can tell it.
+function bashValue(word: string): Value {
+  return ShellUnwrap.dynamic(word) ? DYNAMIC : ShellUnwrap.literal(word)
+}
+
+// A word of a PowerShell command, its quotes and escapes already gone: a variable, a subexpression or a `~`, which
+// PowerShell may expand for a native program, is DYNAMIC.
+function powershellValue(word: string): Value {
+  return /\$|^@?\(|^~/.test(word) ? DYNAMIC : word
+}
+
+// A PowerShell command as PowerShell reads its words, and its text as written; the call operator runs the word after.
+function powershellView(words: readonly string[], rawWords: readonly string[]) {
+  const at = words[0] === "&" || words[0] === "." ? 1 : 0
+  const program = words[at]
+  if (program === undefined) return undefined
+  const name = program
+    .slice(Math.max(program.lastIndexOf("/"), program.lastIndexOf("\\")) + 1)
+    .replace(/\.(?:exe|cmd|bat|com)$/i, "")
+  return { view: { name, program, args: words.slice(at + 1) }, command: rawWords.slice(at).join(" ") }
 }
 
 // The value of a KUBECONFIG assignment as bash expands it: `~` at the start of each of its paths, and $HOME.
@@ -289,8 +324,9 @@ function raw(value: string, known: Value): Value {
   return ShellUnwrap.literal(home)
 }
 
-// A kubectl or helm command: its verb, with the subcommand of a group, and the options that pick a cluster.
-function parse(name: string, view: ShellUnwrap.View, command: string): Program {
+// A kubectl or helm command: its verb, with the subcommand of a group, and the options that pick a cluster. READ gives
+// a word's value as the shell passes it.
+function parse(name: string, view: ShellUnwrap.View, command: string, read: (word: string) => Value): Program {
   const values = name === "helm" ? HELM_VALUES : KUBECTL_VALUES
   const groups = name === "helm" ? HELM_GROUPS : KUBECTL_GROUPS
   const options = new Map<string, Value>()
@@ -298,7 +334,14 @@ function parse(name: string, view: ShellUnwrap.View, command: string): Program {
   const args = view.args
   for (let index = 0; index < args.length; index++) {
     const word = args[index]
-    const value: Value = ShellUnwrap.dynamic(word) ? DYNAMIC : ShellUnwrap.literal(word)
+    // An option written with its value, as `--kubeconfig=$K` or `-s$S`, is that option whether or not its value is
+    // known.
+    const joined = /^(--[A-Za-z][\w-]*)=(.*)$/s.exec(word) ?? /^(-[A-Za-z])=?(.+)$/s.exec(word)
+    if (joined && (joined[1].startsWith("--") || values.has(joined[1]))) {
+      options.set(joined[1], read(joined[2]))
+      continue
+    }
+    const value = read(word)
     if (value === "--") break
     if (value === DYNAMIC || !value.startsWith("-") || value === "-") {
       positional.push(value)
@@ -306,13 +349,12 @@ function parse(name: string, view: ShellUnwrap.View, command: string): Program {
     }
     const equals = value.indexOf("=")
     if (value.startsWith("--") && equals > 0) {
-      const next = value.slice(equals + 1)
-      options.set(value.slice(0, equals), ShellUnwrap.dynamic(word) ? DYNAMIC : next)
+      options.set(value.slice(0, equals), value.slice(equals + 1))
       continue
     }
     if (values.has(value)) {
       const next = args[index + 1]
-      options.set(value, next === undefined ? "" : ShellUnwrap.dynamic(next) ? DYNAMIC : ShellUnwrap.literal(next))
+      options.set(value, next === undefined ? "" : read(next))
       index++
       continue
     }
@@ -340,6 +382,12 @@ function reads(program: Program) {
 function resolver(options: Options, found: Facts) {
   const home = options.home
   const view = options.view ?? kubectlView
+  const platform = options.platform ?? process.platform
+  const paths = platform === "win32" ? path.win32 : path.posix
+  // On Windows a POSIX shell is MSYS's, Git Bash's among them, which hands kubectl the paths a command writes as
+  // Windows ones. WSL's runs the command in Linux, whose files the check cannot read.
+  const msys = platform === "win32" && !isPowerShell(options.shell)
+  const wsl = msys && /(?:^|[\\/])(?:(?:system32|sysnative)[\\/]bash|wsl)(?:\.exe)?$/i.test(options.shell)
   const views = new Map<string, Promise<Config | undefined>>()
   const read = (list: string) => {
     if (!views.has(list))
@@ -349,20 +397,36 @@ function resolver(options: Options, found: Facts) {
       )
     return views.get(list)!
   }
-  // A KUBECONFIG list with each of its paths absolute, or undefined when one cannot be known.
-  const list = (value: Value) => {
+  // The paths of a KUBECONFIG list the command writes, as MSYS hands them to kubectl: a list whose paths are all
+  // absolute once bash expanded `~` and $HOME becomes Windows paths; any other value stays as written, a Windows list.
+  const msysPaths = async (value: string, home: string) => {
+    const homed = (item: string) => /^(?:\0HOME\0|~(?=$|\/))/.test(item)
+    const items = value.split(":").filter(Boolean)
+    if (!items.length || !items.every((item) => item.startsWith("/") || homed(item))) return value.split(";")
+    if (items.some((item) => item.slice(1).includes("\0HOME\0"))) return undefined
+    const posix = items.filter((item) => !homed(item))
+    const converted = posix.length ? await (options.windowsPaths ?? cygpath)(posix, options.shell) : []
+    if (converted?.length !== posix.length) return undefined
+    let next = 0
+    return items.map((item) => (homed(item) ? item.replace(/^(?:\0HOME\0|~)/, home) : converted[next++]))
+  }
+  // A KUBECONFIG list with each of its paths absolute, or undefined when one cannot be known. WRITTEN when the
+  // command names it, rather than the environment holding it.
+  const list = async (value: Value, written: boolean) => {
     if (value === DYNAMIC || home === undefined) return undefined
-    const paths = value
-      .split(path.delimiter)
-      .filter(Boolean)
-      .map((item) => item.replaceAll("\0HOME\0", home).replace(/^~(?=$|[\\/])/, home))
-    if (paths.some((item) => !path.isAbsolute(item) && options.moves)) return undefined
-    return paths.map((item) => path.resolve(options.cwd, item)).join(path.delimiter)
+    const items =
+      written && msys
+        ? await msysPaths(value, home)
+        : value.split(paths.delimiter).map((item) => item.replaceAll("\0HOME\0", home).replace(/^~(?=$|[\\/])/, home))
+    if (items === undefined) return undefined
+    const absolute = items.filter(Boolean)
+    if (absolute.some((item) => !paths.isAbsolute(item) && options.moves)) return undefined
+    return absolute.map((item) => paths.resolve(options.cwd, item)).join(paths.delimiter)
   }
   return async (program: Program): Promise<string[]> => {
     // Another machine's kubeconfig is not this one's.
-    if (program.unread || home === undefined || found.remote) return [UNKNOWN]
-    const inherited = options.env.KUBECONFIG || path.join(home, ".kube", "config")
+    if (program.unread || home === undefined || found.remote || wsl) return [UNKNOWN]
+    const inherited = options.env.KUBECONFIG || paths.join(home, ".kube", "config")
     const own = (key: string) => program.options.get(key)
     const server = program.name === "helm" ? own("--kube-apiserver") : (own("--server") ?? own("-s"))
     if (server !== undefined) return [server === DYNAMIC ? UNKNOWN : normalize(server)]
@@ -370,14 +434,15 @@ function resolver(options: Options, found: Facts) {
     if (program.name === "helm")
       for (const value of found.helmServers) servers.push(value === DYNAMIC ? UNKNOWN : normalize(value))
     const kubeconfig = own("--kubeconfig")
-    const lists =
+    const lists = await Promise.all(
       kubeconfig !== undefined
-        ? [kubeconfig === DYNAMIC ? undefined : list(kubeconfig)]
+        ? [list(kubeconfig, true)]
         : [
-            list(inherited),
-            ...found.kubeconfigs.map(list),
-            ...(found.unset ? [path.join(home, ".kube", "config")] : []),
-          ]
+            list(inherited, false),
+            ...found.kubeconfigs.map((value) => list(value, true)),
+            ...(found.unset ? [list(paths.join(home, ".kube", "config"), false)] : []),
+          ],
+    )
     const context = program.name === "helm" ? own("--kube-context") : own("--context")
     const contexts: readonly Value[] =
       context !== undefined ? [context] : program.name === "helm" ? found.helmContexts : []
@@ -438,4 +503,28 @@ function kubectlView(list: string, env: Readonly<Record<string, string | undefin
       },
     )
   })
+}
+
+function isPowerShell(shell: string) {
+  return /(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$/i.test(shell)
+}
+
+// MSYS's own conversion, as its mount table has it: the cygpath of the shell's installation, as MSYS2's usr/bin or
+// Git's bin beside usr/bin hold it, else the one on PATH.
+async function cygpath(items: readonly string[], shell: string) {
+  const installed = /^[A-Za-z]:[\\/]/.test(shell)
+    ? [
+        path.win32.join(path.win32.dirname(shell), "cygpath.exe"),
+        path.win32.join(path.win32.dirname(shell), "..", "usr", "bin", "cygpath.exe"),
+      ]
+    : []
+  for (const program of [...installed, "cygpath"]) {
+    const converted = await new Promise<string[] | undefined>((resolve) =>
+      execFile(program, ["-w", "--", ...items], { timeout: 10_000 }, (error, stdout) =>
+        resolve(error ? undefined : stdout.split(/\r?\n/).filter(Boolean)),
+      ),
+    )
+    if (converted) return converted
+  }
+  return undefined
 }
