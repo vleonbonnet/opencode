@@ -47,6 +47,25 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`automation_run\` (
+          \`id\` text PRIMARY KEY,
+          \`automation_id\` text NOT NULL,
+          \`run\` integer,
+          \`name\` text NOT NULL,
+          \`action_type\` text NOT NULL,
+          \`trigger\` text,
+          \`due_at\` integer,
+          \`time_started\` integer NOT NULL,
+          \`time_ended\` integer,
+          \`manual\` integer DEFAULT false NOT NULL,
+          \`outcome\` text NOT NULL,
+          \`output\` text,
+          \`session_id\` text,
+          \`message_id\` text,
+          \`state_changed\` integer
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`automation\` (
           \`id\` text PRIMARY KEY,
           \`project_id\` text NOT NULL,
@@ -353,6 +372,10 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           CONSTRAINT \`fk_worktree_project_id_project_id_fk\` FOREIGN KEY (\`project_id\`) REFERENCES \`project\`(\`id\`) ON DELETE CASCADE
         );
       `)
+      yield* tx.run(`CREATE INDEX \`automation_run_time_idx\` ON \`automation_run\` (\`time_started\`);`)
+      yield* tx.run(
+        `CREATE INDEX \`automation_run_automation_idx\` ON \`automation_run\` (\`automation_id\`,\`time_started\`);`,
+      )
       yield* tx.run(`CREATE INDEX \`automation_project_idx\` ON \`automation\` (\`project_id\`);`)
       yield* tx.run(`CREATE INDEX \`automation_session_idx\` ON \`automation\` (\`session_id\`);`)
       yield* tx.run(

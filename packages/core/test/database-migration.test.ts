@@ -27,6 +27,8 @@ import scheduleChecksMigration from "@opencode/core/database/migration/202610291
 import automationMigration from "@opencode/core/database/migration/20261116043204_automation"
 import automationEventPosition from "@opencode/core/database/migration/20261116181958_automation_event_position"
 import automationActiveIndex from "@opencode/core/database/migration/20261116213417_automation_active_index"
+import automationRunMigration from "@opencode/core/database/migration/20261212002011_automation_run"
+import automationRunBackfill from "@opencode/core/database/migration/20261212003000_automation_run_backfill"
 import { Global } from "@opencode/util/global"
 
 const run = <A, E>(
@@ -526,6 +528,109 @@ describe("DatabaseMigration", () => {
           },
         ])
         expect(yield* db.all(sql`SELECT name FROM sqlite_master WHERE name LIKE 'schedule%'`)).toEqual([])
+      }),
+    )
+  })
+
+  test("imports the runs that prompted a session before runs were recorded", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(
+          sql`CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, time_created integer NOT NULL, data text NOT NULL)`,
+        )
+        yield* db.run(
+          sql`CREATE TABLE automation (id text PRIMARY KEY, name text NOT NULL, "trigger" text NOT NULL, action text NOT NULL)`,
+        )
+        yield* db.run(
+          sql`INSERT INTO automation VALUES ('aut_kept', 'watchdog', '{"type":"every","every":"30 minutes"}', '{"type":"prompt","prompt":"check","to":{"session":"ses_1"}}')`,
+        )
+        const message = (id: string, type: string, time: number, automation?: object) =>
+          db.run(
+            sql`INSERT INTO session_message VALUES (${id}, 'ses_1', ${type}, ${time}, ${JSON.stringify({ text: "check", ...(automation && { metadata: { automation } }) })})`,
+          )
+        yield* message("msg_aut_kept_1", "user", 1000, {
+          id: "aut_kept",
+          name: "watchdog",
+          run: 1,
+          dueAt: 900,
+          late: false,
+        })
+        yield* message("msg_aut_kept_2", "user", 5000, {
+          id: "aut_kept",
+          name: "watchdog",
+          run: 2,
+          dueAt: 1800,
+          late: true,
+        })
+        // A deleted program's send, whose automation is gone.
+        yield* message("msg_aut_gone_3_send", "user", 7000, {
+          id: "aut_gone",
+          name: "mail",
+          run: 3,
+          dueAt: 6000,
+          late: false,
+        })
+        // Not automation prompts: one typed by the user, one whose metadata names another automation.
+        yield* message("msg_typed", "user", 2000)
+        yield* message("msg_aut_kept_9", "user", 3000, { id: "aut_other", name: "x", run: 9, dueAt: 1, late: false })
+        yield* DatabaseMigration.applyOnly(db, [automationRunMigration])
+        // Recorded already by a server that ran the first migration alone.
+        yield* db.run(
+          sql`INSERT INTO automation_run (id, automation_id, run, name, action_type, time_started, outcome, message_id) VALUES ('aur_live', 'aut_kept', 2, 'watchdog', 'prompt', 5000, 'late', 'msg_aut_kept_2')`,
+        )
+
+        yield* DatabaseMigration.applyOnly(db, [automationRunBackfill])
+        yield* DatabaseMigration.applyOnly(db, [automationRunBackfill])
+
+        expect(
+          yield* db.all(
+            sql`SELECT id, automation_id, run, name, action_type, "trigger", due_at, time_started, manual, outcome, session_id, message_id FROM automation_run ORDER BY time_started`,
+          ),
+        ).toEqual([
+          {
+            id: "aur_aut_kept_1",
+            automation_id: "aut_kept",
+            run: 1,
+            name: "watchdog",
+            action_type: "prompt",
+            trigger: '{"type":"every","every":"30 minutes"}',
+            due_at: 900,
+            time_started: 1000,
+            manual: 0,
+            outcome: "fired",
+            session_id: "ses_1",
+            message_id: "msg_aut_kept_1",
+          },
+          {
+            id: "aur_live",
+            automation_id: "aut_kept",
+            run: 2,
+            name: "watchdog",
+            action_type: "prompt",
+            trigger: null,
+            due_at: null,
+            time_started: 5000,
+            manual: 0,
+            outcome: "late",
+            session_id: null,
+            message_id: "msg_aut_kept_2",
+          },
+          {
+            id: "aur_aut_gone_3_send",
+            automation_id: "aut_gone",
+            run: 3,
+            name: "mail",
+            action_type: "code",
+            trigger: null,
+            due_at: 6000,
+            time_started: 7000,
+            manual: 0,
+            outcome: "fired",
+            session_id: "ses_1",
+            message_id: "msg_aut_gone_3_send",
+          },
+        ])
       }),
     )
   })

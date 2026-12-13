@@ -73,7 +73,9 @@ import m70 from "./migration/20261130201611_blob_catalog.js"
 import m71 from "./migration/20261201211559_inbox_wake_on_restart.js"
 import m72 from "./migration/20261202041631_blob_hash.js"
 import m73 from "./migration/20261202051500_blob_hash_cleanup.js"
-import m74 from "./migration/20261213130028_subagent_model.js"
+import m74 from "./migration/20261212002011_automation_run.js"
+import m75 from "./migration/20261212003000_automation_run_backfill.js"
+import m76 from "./migration/20261213130028_subagent_model.js"
 
 export const migrations = [
   m00,
@@ -151,4 +153,6 @@ export const migrations = [
   m72,
   m73,
   m74,
+  m75,
+  m76,
 ] satisfies DatabaseMigration.Migration[]
