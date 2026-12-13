@@ -1,10 +1,13 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "5a81eade-f8b4-4702-8730-c0b0dc7196c7",
-  "prevIds": ["d5c53a68-3b66-446e-a262-948aaaca20c5"],
-  "renames": [],
+  "id": "ff2dea8b-dbcf-4d0a-913d-d13d90cd8727",
+  "prevIds": ["5a81eade-f8b4-4702-8730-c0b0dc7196c7"],
   "ddl": [
+    {
+      "name": "subagent_model",
+      "entityType": "tables"
+    },
     {
       "name": "account_state",
       "entityType": "tables"
@@ -108,6 +111,46 @@
     {
       "name": "worktree",
       "entityType": "tables"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "session_id",
+      "entityType": "columns",
+      "table": "subagent_model"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "model",
+      "entityType": "columns",
+      "table": "subagent_model"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "time_created",
+      "entityType": "columns",
+      "table": "subagent_model"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "time_updated",
+      "entityType": "columns",
+      "table": "subagent_model"
     },
     {
       "type": "integer",
@@ -2250,6 +2293,17 @@
       "table": "worktree"
     },
     {
+      "columns": ["session_id"],
+      "tableTo": "session_v2",
+      "columnsTo": ["id"],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_subagent_model_session_id_session_v2_id_fk",
+      "entityType": "fks",
+      "table": "subagent_model"
+    },
+    {
       "columns": ["active_account_id"],
       "tableTo": "account",
       "columnsTo": ["id"],
@@ -2462,6 +2516,13 @@
       "name": "worktree_pk",
       "entityType": "pks",
       "table": "worktree"
+    },
+    {
+      "columns": ["session_id"],
+      "nameExplicit": false,
+      "name": "subagent_model_pk",
+      "table": "subagent_model",
+      "entityType": "pks"
     },
     {
       "columns": ["id"],
@@ -3072,5 +3133,6 @@
       "entityType": "indexes",
       "table": "space"
     }
-  ]
+  ],
+  "renames": []
 }

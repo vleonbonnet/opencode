@@ -14,6 +14,8 @@ import { SessionSchema } from "../../session/schema.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 
+import { SubagentModel } from "../../session/subagent-model.js"
+
 export const name = "subagent"
 
 const backgroundResult = (sessionID: SessionSchema.ID) => ({
@@ -64,6 +66,7 @@ export const Plugin = {
     const agents = yield* Agent.Service
     const config = yield* Config.Service
     const permission = yield* Permission.Service
+    const subagentModels = yield* SubagentModel.Service
     const models = yield* Model.Service
     const subagents = yield* SubagentJob.Service
 
@@ -147,6 +150,7 @@ export const Plugin = {
                     (error) => new ToolFailure({ message: `Failed to switch subagent session: ${existing.id}`, error }),
                   ),
                 )
+                yield* subagentModels.continued({ child: existing, parent, chosen: model })
               }
 
               const model = override ?? agent.model ?? parent.model
@@ -165,6 +169,8 @@ export const Plugin = {
                       (error) => new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
                     ),
                   ))
+              if (existing === undefined)
+                yield* subagentModels.created({ child, parent, chosen: override ?? agent.model })
 
               // A child that is not draining yet must be admitted without waking: the job's resume
               // owns the start, so the period cannot run before its boundary is registered.

@@ -127,6 +127,8 @@ import { VerbosityPlugin } from "./verbosity.js"
 import { WarmingPlugin } from "./warming.js"
 import { WellKnownPlugin } from "../wellknown/plugin.js"
 
+import { SubagentModel } from "../session/subagent-model.js"
+
 const nodes = [
   Agent.node,
   // Activation clears the ambient context, so built-ins see the configured build channel only through this.
@@ -179,6 +181,7 @@ const nodes = [
   SessionSearch.node,
   SessionSearchBuild.node,
   SubagentJob.node,
+  SubagentModel.node,
   SharedCache.node,
   Shell.node,
   ShellSelect.node,

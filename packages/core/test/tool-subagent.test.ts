@@ -44,6 +44,7 @@ import { testEffect } from "./lib/effect"
 import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
 
 import { forkTests } from "./fork/hosted/tool-subagent"
+import { SubagentModel } from "@opencode/core/session/subagent-model"
 
 const childText = "child final response"
 const childModel = Model.Ref.make({ id: Model.ID.make("child"), providerID: Provider.ID.make("test") })
@@ -131,6 +132,7 @@ const subagentPluginSupervisor = makeLocationNode({
     Model.node,
     Permission.node,
     Session.node,
+    SubagentModel.node,
     Job.node,
     SubagentJob.node,
     Tool.node,

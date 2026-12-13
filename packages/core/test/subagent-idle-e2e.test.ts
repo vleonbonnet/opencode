@@ -53,6 +53,8 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
 
+import { SubagentModel } from "@opencode/core/session/subagent-model"
+
 const e2e = testEffect(Layer.empty)
 
 const pluginSupervisor = makeLocationNode({
@@ -76,6 +78,7 @@ const pluginSupervisor = makeLocationNode({
     Permission.node,
     PluginHooks.node,
     Session.node,
+    SubagentModel.node,
     Shell.node,
     RipgrepBinary.node,
     ShellSelect.node,

@@ -9,6 +9,7 @@ import { Permission } from "@opencode/core/permission"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SubagentJob } from "@opencode/core/session/subagent-job"
+import { SubagentModel } from "@opencode/core/session/subagent-model"
 import { Tool } from "@opencode/core/tool"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
@@ -59,6 +60,7 @@ const subagentContextHook = (location: Location.Ref) =>
     ).pipe(
       // The context hook never runs subagent jobs, which the upstream supervisor keeps to itself.
       Effect.provide(Layer.mock(SubagentJob.Service, {})),
+      Effect.provide(Layer.mock(SubagentModel.Service, {})),
       Effect.provide(locations.get(location)),
     )
     if (!context) return yield* Effect.die("the subagent plugin registered no context hook")
@@ -418,6 +420,108 @@ export const forkTests = ({ it, parentModel, outputSessionID, withSubagent }: Ha
             expect(listed).not.toContain("- reviewer:")
             expect(listed).not.toContain("- fallback:")
             expect(listed).toContain("- helper:")
+          }),
+        ),
+      ),
+    )
+  })
+
+  describe("SubagentTool model (fork)", () => {
+    const plain = Model.Ref.make({ id: Model.ID.make("plain"), providerID: parentModel.providerID })
+    const fast = Model.Ref.make({
+      id: Model.ID.make("override"),
+      providerID: parentModel.providerID,
+      variant: Model.VariantID.make("fast"),
+    })
+    const named = (model: Model.Ref) => ({ ...model, variant: model.variant ?? Model.VariantID.make("default") })
+
+    /** A parent Session on the harness's parent model, and a subagent call from it. */
+    const delegation = (directory: string) =>
+      Effect.gen(function* () {
+        const location = Location.Ref.make({ directory: AbsolutePath.make(directory) })
+        const sessions = yield* Session.Service
+        const parent = yield* sessions.create({ location, model: parentModel })
+        yield* withSubagent(parent.location)
+        const locations = yield* LocationServiceMap.Service
+        const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+        let calls = 0
+        const delegate = (input: {
+          readonly agent: string
+          readonly sessionID?: Session.ID
+          readonly model?: string
+        }) =>
+          executeTool(registry, {
+            sessionID: parent.id,
+            ...toolIdentity,
+            call: {
+              type: "tool-call",
+              id: `call-model-${++calls}`,
+              name: SubagentTool.name,
+              input: { description: "review", prompt: "review this", ...input },
+            },
+          }).pipe(
+            Effect.map((result) => {
+              expect(result).toMatchObject({ status: "completed" })
+              return outputSessionID(result.metadata)
+            }),
+          )
+        const model = (sessionID: Session.ID) => sessions.get(sessionID).pipe(Effect.map((session) => session.model))
+        const switchParent = (model: Model.Ref) => sessions.switchModel({ sessionID: parent.id, model })
+        return { sessions, delegate, model, switchParent }
+      })
+
+    it.live("moves a child that took its parent's model to the parent's current model on each follow-up", () =>
+      tmpdirScoped().pipe(
+        Effect.flatMap((dir) =>
+          Effect.gen(function* () {
+            const { delegate, model, switchParent } = yield* delegation(dir.path)
+            const child = yield* delegate({ agent: "fallback" })
+            expect(yield* model(child)).toEqual(named(parentModel))
+
+            yield* switchParent(plain)
+            // The parent's switch alone leaves a child that is not called again where it is.
+            expect(yield* model(child)).toEqual(named(parentModel))
+            yield* delegate({ agent: "fallback", sessionID: child })
+            expect(yield* model(child)).toEqual(named(plain))
+
+            yield* switchParent(fast)
+            yield* delegate({ agent: "fallback", sessionID: child })
+            expect(yield* model(child)).toEqual(fast)
+            // A new child takes the parent's current model.
+            expect(yield* model(yield* delegate({ agent: "fallback" }))).toEqual(fast)
+          }),
+        ),
+      ),
+    )
+
+    it.live("keeps the model that the call, the agent or a direct switch chose for a child", () =>
+      tmpdirScoped().pipe(
+        Effect.flatMap((dir) =>
+          Effect.gen(function* () {
+            const { sessions, delegate, model, switchParent } = yield* delegation(dir.path)
+            const requested = yield* delegate({ agent: "fallback", model: "test/override#fast" })
+            const configured = yield* delegate({ agent: "reviewer" })
+            const configuredModel = yield* model(configured)
+            expect(configuredModel).not.toEqual(named(parentModel))
+            const switched = yield* delegate({ agent: "fallback" })
+            yield* sessions.switchModel({ sessionID: switched, model: plain })
+            const continuedWithModel = yield* delegate({ agent: "fallback" })
+            yield* delegate({ agent: "fallback", sessionID: continuedWithModel, model: "test/plain" })
+            const movedToAgent = yield* delegate({ agent: "fallback" })
+            yield* delegate({ agent: "reviewer", sessionID: movedToAgent })
+            expect(yield* model(movedToAgent)).toEqual(configuredModel)
+
+            yield* switchParent(Model.Ref.make({ id: Model.ID.make("other"), providerID: plain.providerID }))
+            for (const child of [requested, configured, switched, continuedWithModel])
+              yield* delegate({ agent: "fallback", sessionID: child })
+            yield* delegate({ agent: "fallback", sessionID: movedToAgent })
+
+            expect(yield* model(requested)).toEqual(fast)
+            // Continuing as an agent without a model of its own keeps the configured one the child ran.
+            expect(yield* model(configured)).toEqual(configuredModel)
+            expect(yield* model(switched)).toEqual(named(plain))
+            expect(yield* model(continuedWithModel)).toEqual(named(plain))
+            expect(yield* model(movedToAgent)).toEqual(configuredModel)
           }),
         ),
       ),
