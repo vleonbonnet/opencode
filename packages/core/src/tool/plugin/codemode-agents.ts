@@ -25,6 +25,8 @@ import { CodeModeWorker } from "./codemode-worker.js"
 import { resolveModelRef } from "./subagent.js"
 import skillContent from "./codemode-agents.md" with { type: "text" }
 
+import { CodeModeStop } from "../../codemode/stop.js"
+
 /** The tool an agent() child with a schema returns its result through. Only those children see it. */
 export const OUTPUT_TOOL = CodeModeAgents.OUTPUT_TOOL
 
@@ -208,12 +210,14 @@ export const Plugin = {
         const info = yield* agents.resolve(input.agent ?? DEFAULT_AGENT)
         if (info === undefined) return yield* fail(`Unknown agent: ${input.agent ?? DEFAULT_AGENT}`)
         if (info.mode === "primary") return yield* fail(`Agent ${info.id} cannot run as a subagent`)
-        yield* permission.assert({
-          action: "subagent",
-          resources: [info.id],
-          save: [info.id],
-          ...Permission.invocation(execution),
-        })
+        yield* CodeModeStop.handOn(
+          permission.assert({
+            action: "subagent",
+            resources: [info.id],
+            save: [info.id],
+            ...Permission.invocation(execution),
+          }),
+        )
         const model =
           input.model === undefined ? (info.model ?? parent.model) : yield* resolveModelRef(models, input.model)
         return { parent, info, model }

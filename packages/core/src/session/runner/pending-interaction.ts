@@ -1,9 +1,10 @@
 export * as SessionPendingInteraction from "./pending-interaction.js"
 
 // A question the user has not answered when OpenCode stops (a server restart, a crash or a Location reload) stays
-// pending. The Step leaves its call running instead of failing it (`hold`), and the Session's next drain asks the same
-// question again under the same call (`make`), so the answer completes the call the model made. Forms live in memory
-// and are lost with their Location, so asking again is the only way to show the question once more.
+// pending, whether it waited on its form or on its own permission request. The Step leaves its call running instead
+// of failing it (`hold`), and the Session's next drain asks the same question again under the same call (`make`), so
+// the answer completes the call the model made. Forms live in memory and are lost with their Location, so asking again
+// is the only way to show the question once more.
 //
 // A call waiting on a permission request is not run again: a tool may act before it asks (image generation saves the
 // image it already paid for; a Code Mode program asks from the middle of its work), so running it from the start could
@@ -36,8 +37,8 @@ export const UNANSWERED_PERMISSION =
 type Interruption = "user" | "shutdown" | undefined
 
 /**
- * Whether EXIT ended a question call only because OpenCode stopped: its Location closed, which cancels every form, or
- * a shutdown interrupted it. A user's stop or dismissal settles the call as before.
+ * Whether EXIT ended a question call only because OpenCode stopped: its Location closed, which cancels every form and
+ * rejects every permission request, or a shutdown interrupted it. A user's stop or dismissal settles the call as before.
  */
 const stoppedByOpenCode = (exit: Exit.Exit<unknown, unknown>, interruption: Interruption, closed: boolean) => {
   if (Exit.isSuccess(exit) || interruption === "user") return false
@@ -45,7 +46,9 @@ const stoppedByOpenCode = (exit: Exit.Exit<unknown, unknown>, interruption: Inte
   return (
     closed &&
     exit.cause.reasons.some(
-      (reason) => Cause.isFailReason(reason) && reason.error instanceof QuestionTool.CancelledError,
+      (reason) =>
+        Cause.isFailReason(reason) &&
+        (reason.error instanceof QuestionTool.CancelledError || reason.error instanceof Permission.DeclinedError),
     )
   )
 }

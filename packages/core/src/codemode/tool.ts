@@ -44,6 +44,7 @@ import { CodeModePath } from "./path.js"
 import { CodeModeSnapshots } from "./snapshots.js"
 
 import { ToolUserStop } from "../tool/user-stop.js"
+import { CodeModeStop } from "./stop.js"
 import { ForkMcpGuidance } from "../mcp/fork-guidance.js"
 
 const ExecuteFile = Schema.Struct({
@@ -496,6 +497,10 @@ export const create = (
           ),
           // Readers outlive the fetch call that returned them, up to the end of this program's scope.
           Effect.provide(yield* executionServices(context, permission, mode, services, api, agents)),
+          // A host function's user stop ends the program as a nested call's does.
+          Effect.provideService(CodeModeStop.Service, (stop) =>
+            Ref.update(stopped, (current) => current ?? stop).pipe(Effect.andThen(Effect.interrupt)),
+          ),
           Effect.provideService(CodeModeDiffs.Service, diffs),
         )
         const stop = yield* Ref.get(stopped)

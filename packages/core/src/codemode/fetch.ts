@@ -9,6 +9,8 @@ import { CodeModeApi } from "./api.js"
 import { CodeModeBun } from "./bun.js"
 import { CodeModeExecution } from "./execution.js"
 
+import { CodeModeStop } from "./stop.js"
+
 const TIMEOUT_MS = 30_000
 
 type Init = {
@@ -165,7 +167,7 @@ const redirected = (request: Init, status: number, from: string, to: URL): Init 
 export const extension = Extension.make({
   name: "fetch",
   globals: {
-    fetch: Host.fn((args) => fetch(args[0] as string | URL, (args[1] ?? {}) as Init), {
+    fetch: Host.fn((args) => CodeModeStop.handOn(fetch(args[0] as string | URL, (args[1] ?? {}) as Init)), {
       type: "async",
       takesFunctions: true,
     }),

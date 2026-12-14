@@ -17,6 +17,8 @@ import { fileDiff } from "../tool/plugin/file-diff.js"
 import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution } from "./execution.js"
 
+import { CodeModeStop } from "./stop.js"
+
 /** The session's file services, which the `Bun` global reads and writes through. */
 export type Services = FileAccess.Service | FileWrite.Service | FileMutation.Service
 
@@ -56,7 +58,10 @@ const call = <A, E>(syscall: string, name: string, body: (host: Host) => Effect.
       fileMutation: yield* service(FileMutation.Service),
       permission: yield* Permission.Service,
     })
-  }).pipe(Effect.mapError((error) => nodeError(error, syscall, name)))
+  }).pipe(
+    Effect.mapError((error) => nodeError(error, syscall, name)),
+    CodeModeStop.handOn,
+  )
 
 // `Bun.file` asks read permission, and external-directory approval outside the project, once: the file's own reads
 // don't ask again, and its writes ask only edit. Bun reads `size` and `lastModified` when a program asks for them. A
