@@ -5,6 +5,25 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
   up(tx) {
     return Effect.gen(function* () {
       yield* tx.run(`
+        CREATE TABLE \`automation_run\` (
+          \`id\` text PRIMARY KEY,
+          \`automation_id\` text NOT NULL,
+          \`run\` integer,
+          \`name\` text NOT NULL,
+          \`action_type\` text NOT NULL,
+          \`trigger\` text,
+          \`due_at\` integer,
+          \`time_started\` integer NOT NULL,
+          \`time_ended\` integer,
+          \`manual\` integer DEFAULT false NOT NULL,
+          \`outcome\` text NOT NULL,
+          \`output\` text,
+          \`session_id\` text,
+          \`message_id\` text,
+          \`state_changed\` integer
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`subagent_model\` (
           \`session_id\` text PRIMARY KEY,
           \`model\` text NOT NULL,
@@ -44,25 +63,6 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`time_created\` integer NOT NULL,
           \`time_updated\` integer NOT NULL,
           CONSTRAINT \`control_account_pk\` PRIMARY KEY(\`email\`, \`url\`)
-        );
-      `)
-      yield* tx.run(`
-        CREATE TABLE \`automation_run\` (
-          \`id\` text PRIMARY KEY,
-          \`automation_id\` text NOT NULL,
-          \`run\` integer,
-          \`name\` text NOT NULL,
-          \`action_type\` text NOT NULL,
-          \`trigger\` text,
-          \`due_at\` integer,
-          \`time_started\` integer NOT NULL,
-          \`time_ended\` integer,
-          \`manual\` integer DEFAULT false NOT NULL,
-          \`outcome\` text NOT NULL,
-          \`output\` text,
-          \`session_id\` text,
-          \`message_id\` text,
-          \`state_changed\` integer
         );
       `)
       yield* tx.run(`

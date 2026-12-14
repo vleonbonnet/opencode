@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
 import { Automation } from "@opencode/core/automation"
-import { AutomationRunTable, AutomationTable } from "@opencode/core/automation/sql"
+import { AutomationTable } from "@opencode/core/automation/sql"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -26,6 +26,8 @@ import { offlineModels } from "./fixture/models"
 import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+
+import { forkTests } from "./fork/hosted/automation-shell"
 
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Automation.node, Bus.node, Database.node, Instance.node, Session.node]), [
@@ -102,23 +104,6 @@ it.live("approves the fixed command once and records a failed exit without wakin
       lastOutput: expect.stringMatching(/^Exit code: 7\s+automation-output/),
     })
     expect(yield* database.db.select().from(SessionInboxTable).all()).toEqual([])
-    // The run's record starts as the command does, and ends with its exit.
-    const record = yield* database.db
-      .select()
-      .from(AutomationRunTable)
-      .where(eq(AutomationRunTable.automation_id, created.id))
-      .get()
-      .pipe(
-        Effect.repeat({ until: (row) => row?.time_ended != null, schedule: Schedule.spaced("10 millis") }),
-        Effect.timeout("10 seconds"),
-      )
-    expect(record).toMatchObject({
-      run: 1,
-      action_type: "shell",
-      outcome: "failed",
-      output: expect.stringMatching(/^Exit code: 7\s+automation-output/),
-      session_id: null,
-    })
   }),
 )
 
@@ -349,3 +334,5 @@ it.live("scheduled code uses session capabilities after one-time approval", () =
     expect(yield* Effect.promise(() => Bun.file(path.join(directory, "result.txt")).text())).toBe("fixture contents")
   }),
 )
+
+forkTests({ it })

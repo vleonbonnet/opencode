@@ -23,9 +23,9 @@ const CODE_LIMITS: CodeMode.ExecutionLimits = {
   maxOutputBytes: MAX_OUTPUT_BYTES,
 }
 
-export function boundedOutput(text: string, limit = MAX_OUTPUT_BYTES) {
-  if (Buffer.byteLength(text) <= limit) return text
-  const { read } = new TextEncoder().encodeInto(text, new Uint8Array(limit - Buffer.byteLength("…")))
+export function boundedOutput(text: string) {
+  if (Buffer.byteLength(text) <= MAX_OUTPUT_BYTES) return text
+  const { read } = new TextEncoder().encodeInto(text, new Uint8Array(MAX_OUTPUT_BYTES - Buffer.byteLength("…")))
   return text.slice(0, read) + "…"
 }
 

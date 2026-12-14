@@ -16,15 +16,6 @@ export const ID = Schema.String.check(Schema.isStartingWith("aut_")).pipe(
 )
 export type ID = typeof ID.Type
 
-/** One recorded run of an automation. */
-export const RunID = Schema.String.check(Schema.isStartingWith("aur_")).pipe(
-  Schema.brand("Automation.RunID"),
-  Schema.annotate({ identifier: "Automation.RunID" }),
-  statics((schema) => ({
-    create: () => schema.make("aur_" + ascending()),
-  })),
-)
-export type RunID = typeof RunID.Type
 const decodeDuration = Schema.decodeUnknownOption(Schema.DurationFromString)
 
 /** Milliseconds in a duration string, or `None` when it is not one. */
