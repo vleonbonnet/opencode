@@ -24,6 +24,7 @@ import { PluginHooks } from "./plugin/hooks.js"
 
 import { PermissionDelegation } from "./permission/delegation.js"
 import { PermissionMatch } from "./permission/match.js"
+import { PermissionReply } from "@opencode/schema/permission-reply"
 
 export * as Policy from "./permission/policy.js"
 const PermissionEffect = Permission.Effect
@@ -244,6 +245,7 @@ const layer = Layer.effect(
           .publish(Permission.Event.Replied, {
             sessionID: item.request.sessionID,
             requestID: item.request.id,
+            cause: "closed",
             reply: "reject",
           })
           .pipe(Effect.ensuring(Deferred.fail(item.deferred, new DeclinedError()))),
@@ -491,6 +493,7 @@ const layer = Layer.effect(
           yield* bus.publish(Permission.Event.Replied, {
             sessionID: existing.request.sessionID,
             requestID: existing.request.id,
+            cause: input.cause ?? "user",
             reply: input.reply,
           })
 
@@ -506,6 +509,8 @@ const layer = Layer.effect(
               yield* bus.publish(Permission.Event.Replied, {
                 sessionID: item.request.sessionID,
                 requestID: item.request.id,
+                // A request nobody could answer takes its siblings with it for the same reason.
+                cause: input.cause === "deleted" || input.cause === "moved" ? input.cause : "batch",
                 reply: "reject",
               })
               // Feedback applies to the whole batch, so parallel asks don't end the step.
@@ -546,6 +551,7 @@ const layer = Layer.effect(
             yield* bus.publish(Permission.Event.Replied, {
               sessionID: item.request.sessionID,
               requestID: item.request.id,
+              cause: "saved",
               reply: "always",
             })
             yield* Deferred.succeed(item.deferred, undefined)
@@ -570,7 +576,11 @@ const layer = Layer.effect(
     // Standalone asks have no awaiting fiber, so a Session delete must reject them at the owner.
     yield* bus.subscribe(SessionEvent.Deleted).pipe(
       Stream.runForEach((event) =>
-        InteractionSettlement.settle({ sessionID: event.data.sessionID, permission: { forSession, reply } }),
+        InteractionSettlement.settle({
+          sessionID: event.data.sessionID,
+          cause: "deleted",
+          permission: { forSession, reply },
+        }),
       ),
       Effect.forkScoped({ startImmediately: true }),
     )
@@ -604,3 +614,8 @@ export const node = makeLocationNode({
     PluginHooks.node,
   ],
 })
+
+// What gave the reply, for the replied event: a client's reply is the user's.
+export interface ReplyInput {
+  readonly cause?: PermissionReply.Cause
+}

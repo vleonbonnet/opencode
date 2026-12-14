@@ -342,6 +342,8 @@ export type CommandInfo = { name: string; description?: string }
 
 export type RpcOutput = { output?: any }
 
+export type PermissionReplyCause = "user" | "batch" | "saved" | "plugin" | "closed" | "deleted" | "moved"
+
 export type PermissionReply = "once" | "always" | "reject"
 
 export type PtyID = string
@@ -2139,7 +2141,7 @@ export type PermissionReplied = {
   metadata?: { [x: string]: any }
   type: "permission.replied"
   location?: LocationRef
-  data: { sessionID: SessionID; requestID: PermissionID; reply: PermissionReply }
+  data: { sessionID: SessionID; requestID: PermissionID; cause?: PermissionReplyCause; reply: PermissionReply }
 }
 
 export type PluginUpdated = {

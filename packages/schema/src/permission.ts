@@ -7,6 +7,8 @@ import { ascending } from "./identifier.js"
 import { SessionID } from "./session-id.js"
 import { statics } from "./schema.js"
 
+import { PermissionReply } from "./permission-reply.js"
+
 export const ID = Schema.String.check(Schema.isStartingWith("per")).pipe(
   Schema.brand("Permission.ID"),
   Schema.annotate({ identifier: "Permission.ID" }),
@@ -80,6 +82,8 @@ const Replied = ephemeral({
   schema: {
     sessionID: SessionID,
     requestID: ID,
+    // What gave the reply; absent from servers that predate it.
+    cause: PermissionReply.Cause.pipe(optional),
     reply: Reply,
   },
 })

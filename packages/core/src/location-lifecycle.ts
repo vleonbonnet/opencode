@@ -63,7 +63,7 @@ const layer = Layer.effect(
       Stream.runForEach((event) => {
         const destination = LocationServiceMap.canonical(event.data.location)
         if (destination.directory === self.directory && destination.workspaceID === self.workspaceID) return Effect.void
-        return InteractionSettlement.settle({ sessionID: event.data.sessionID, forms, permission })
+        return InteractionSettlement.settle({ sessionID: event.data.sessionID, cause: "moved", forms, permission })
       }),
       Effect.forkScoped({ startImmediately: true }),
     )

@@ -25884,6 +25884,11 @@
         "type": "string",
         "enum": ["once", "always", "reject"]
       },
+      "Permission.ReplyCause": {
+        "type": "string",
+        "enum": ["user", "batch", "saved", "plugin", "closed", "deleted", "moved"],
+        "description": "What gave a permission request its reply. Only user is the user answering this request, through a client. The request may instead follow another request's reply: batch, another request of the same assistant message was rejected, which rejects them all; saved, an \"always\" reply to another request saved an approval that covers this one. plugin: a plugin replied. The last three are no answer at all, the request rejected because it can no longer be asked: closed, its Location closed first, as when OpenCode restarts or reloads; deleted, its Session was deleted; moved, its Session moved to another Location."
+      },
       "Permission.Request": {
         "type": "object",
         "properties": {
@@ -32646,6 +32651,9 @@
               },
               "requestID": {
                 "$ref": "#/components/schemas/Permission.ID"
+              },
+              "cause": {
+                "$ref": "#/components/schemas/Permission.ReplyCause"
               },
               "reply": {
                 "$ref": "#/components/schemas/Permission.Reply"

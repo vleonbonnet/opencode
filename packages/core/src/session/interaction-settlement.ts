@@ -12,6 +12,8 @@ import type { SessionSchema } from "./schema.js"
  */
 export const settle = Effect.fn("InteractionSettlement.settle")(function* (input: {
   readonly sessionID: SessionSchema.ID
+  // Why the Session's permission requests are rejected, for the replied event.
+  readonly cause?: "deleted" | "moved"
   readonly forms?: Pick<Form.Interface, "list" | "cancel">
   readonly permission?: Pick<Permission.Interface, "forSession" | "reply">
 }) {
@@ -25,7 +27,7 @@ export const settle = Effect.fn("InteractionSettlement.settle")(function* (input
     const pending = yield* permission.forSession(input.sessionID)
     yield* Effect.forEach(
       pending,
-      (request) => permission.reply({ requestID: request.id, reply: "reject" }).pipe(Effect.ignore),
+      (request) => permission.reply({ requestID: request.id, reply: "reject", cause: input.cause }).pipe(Effect.ignore),
       { discard: true },
     )
   }
