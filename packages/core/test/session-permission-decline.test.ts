@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
 import { eq } from "drizzle-orm"
-import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -45,6 +44,7 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { eventually } from "./lib/eventually"
 import { registerToolPlugin } from "./lib/tool"
+import { languageModel } from "../../ai/test/lib/model"
 
 import { Snapshot } from "@opencode/core/snapshot"
 
@@ -97,16 +97,23 @@ const modelLayer = Layer.succeed(
     select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
     resolve: () =>
       Effect.succeed(
-        SessionRunnerModel.resolved(LanguageModel.make({ id: "build", provider: "test", route: OpenAIChat.route }), {
-          capabilities: { tools: true, input: ["text"], output: ["text"] },
-          cost: [],
-          limit: { context: 200_000, output: 32_000 },
-        }),
+        SessionRunnerModel.resolved(
+          languageModel({
+            id: "build",
+            provider: "test",
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
+          {
+            capabilities: { tools: true, input: ["text"], output: ["text"] },
+            cost: [],
+            limit: { context: 200_000, output: 32_000 },
+          },
+        ),
       ),
   }),
 )
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("unexpected request", "unexpected") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("unexpected request", "unexpected") })
 
 const harness = Effect.fnUntraced(function* () {
   const dir = yield* tmpdirScoped()

@@ -8,7 +8,10 @@ import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { CodeModeAgents } from "../codemode/agents.js"
 import { CodeModeApi } from "../codemode/api.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
+import { CodeModeRepl } from "../codemode/repl.js"
 import { CodeModeTool } from "../codemode/tool.js"
+import { BlobStore } from "../blob-store.js"
+import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
@@ -25,6 +28,7 @@ import { MachineInstructions } from "../machine/instructions.js"
 import { Environments } from "../environments.js"
 import { McpInstructions } from "../mcp/instructions.js"
 import { McpTool } from "../tool/mcp.js"
+import { EnvSecretInstructions } from "../env-secret/instructions.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
 import { SkillInstructions } from "../skill/instructions.js"
 import { Tool } from "../tool.js"
@@ -40,6 +44,10 @@ import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { ThinkingSignature } from "./thinking-signature.js"
+import { SessionBlob } from "./blob.js"
+import type { AttachmentPaths } from "./runner/to-llm-message.js"
+import { SubagentDepth } from "./subagent-depth.js"
 
 import { Option } from "effect"
 import { SessionCache } from "./cache/service.js"
@@ -51,6 +59,7 @@ export interface Selection {
   readonly agent: Agent.Selection & { readonly info: Agent.Info }
   readonly instructions: Instructions.List
   readonly tools: Tool.Snapshot
+  readonly replModeKey?: string
 }
 
 export interface Loaded {
@@ -62,6 +71,8 @@ export interface Loaded {
   readonly tools: Tool.Snapshot
   /** Reasoning that requests leave out or replay as text: the Session's dropped-thinking markers. */
   readonly dropped?: ReadonlyArray<SessionCache.Dropped>
+  /** Where pasted attachments are stored, for the request to name; see {@link Interface.attachmentPaths}. */
+  readonly attachmentPaths?: AttachmentPaths
 }
 
 /** A hypothetical selection: the agent or model the next turn would switch to. */
@@ -81,6 +92,11 @@ export interface Interface {
   readonly select: (sessionID: SessionSchema.ID, overrides?: Overrides) => Effect.Effect<Selection, AgentNotFoundError>
   /** Resolves the model and active history for that selection. */
   readonly load: (selection: Selection) => Effect.Effect<Loaded, SessionRunnerModel.Error>
+  /**
+   * Where the stored file of each pasted attachment in `messages` is, while `media_blob` is on. Every request built
+   * from the same history names the same files, so the runner, compaction and generate share a cacheable prefix.
+   */
+  readonly attachmentPaths: (messages: ReadonlyArray<SessionMessage.Info>) => Effect.Effect<AttachmentPaths | undefined>
   readonly resolveModel: (
     session: SessionSchema.Info,
     request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
@@ -110,6 +126,8 @@ const layer = Layer.effect(
     const discovery = yield* InstructionDiscovery.Service
     const entries = yield* InstructionEntry.Service
     const flags = yield* Flag.Service
+    const blobs = yield* BlobStore.Service
+    const config = yield* Config.Service
     const environment = yield* Environment.Service
     const location = yield* Location.Service
     const sessionCwd = yield* SessionCwd.make
@@ -121,6 +139,7 @@ const layer = Layer.effect(
     const cache = Option.getOrUndefined(yield* Effect.serviceOption(SessionCache.Service))
     const models = yield* SessionRunnerModel.Service
     const request = yield* SessionModelRequest.Service
+    const envSecretInstructions = yield* EnvSecretInstructions.Service
     const referenceInstructions = yield* ReferenceInstructions.Service
     const skillInstructions = yield* SkillInstructions.Service
     const store = yield* SessionStore.Service
@@ -129,16 +148,22 @@ const layer = Layer.effect(
     const api = yield* CodeModeApi.Service
     const agentRunner = yield* CodeModeAgents.Service
     const websearch = yield* WebSearch.Service
+    const signatures = yield* ThinkingSignature.Service
 
     const resolveModel = (
       session: SessionSchema.Info,
       request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
-    ) => models.resolve(session, model.available, request)
+    ) => models.resolve(session, model.available, request).pipe(Effect.map(signatures.apply))
 
     const selectTitle = Effect.fn("SessionContext.selectTitle")(function* (session: SessionSchema.Info) {
       const agent = yield* agents.get(Agent.ID.make("title"))
       if (!agent) return
-      const primary = yield* resolveModel(session, { kind: "title", agent: agent.id }).pipe(
+      // Never use persistent reasoning just to generate a session title.
+      const titleSession =
+        session.model?.variant === "persistent"
+          ? { ...session, model: Model.Ref.make({ id: session.model.id, providerID: session.model.providerID }) }
+          : session
+      const primary = yield* resolveModel(titleSession, { kind: "title", agent: agent.id }).pipe(
         Effect.orElseSucceed(() => undefined),
       )
       const candidate = yield* Effect.gen(function* () {
@@ -188,17 +213,19 @@ const layer = Layer.effect(
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, opencodeApi, agentsFlag, agentsImplementation] = yield* Effect.all(
-        [
-          models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
-          websearch.available(),
-          flags.enabled("full_codemode"),
-          flags.enabled("opencode_api"),
-          flags.enabled("codemode_agents"),
-          agentRunner.current,
-        ],
-        { concurrency: "unbounded" },
-      )
+      const [selected, hasWebSearch, fullCodeMode, replFlag, opencodeApi, agentsFlag, agentsImplementation] =
+        yield* Effect.all(
+          [
+            models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
+            websearch.available(),
+            flags.enabled("full_codemode"),
+            flags.enabled("codemode_repl"),
+            flags.enabled("opencode_api"),
+            flags.enabled("codemode_agents"),
+            agentRunner.current,
+          ],
+          { concurrency: "unbounded" },
+        )
       // The flag alone isn't enough: the plugin that runs agent() and llm() registers only if it was on at startup.
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
@@ -210,10 +237,18 @@ const layer = Layer.effect(
       ])
       // What a delegator may not do is neither listed nor allowed for any agent of the Session.
       const ceilings = yield* permission.ceilings(session)
+      const full = fullCodeMode && Tool.codeModeAvailable(policy, { exposure, ceilings })
       const mode = {
-        full: fullCodeMode && Tool.codeModeAvailable(policy, { exposure, ceilings }),
+        full,
         agents: codeModeAgents,
+        ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
       }
+      const available = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
+      // Every agent sharing the exposure lists the subagent tool alike; a call still asks the acting agent's rules.
+      const delegate =
+        Tool.listed(policy, { exposure, ceilings }, "subagent") &&
+        (yield* SubagentDepth.reached(session, store, config)) === undefined
+      if (!delegate) available.hidden.add("subagent")
       const tools = yield* registry.snapshot(policy, {
         mode,
         services,
@@ -224,15 +259,16 @@ const layer = Layer.effect(
         ).pipe(Context.add(Location.Service, location)),
         exposure,
         ceilings,
-        agents: Context.make(CodeModeAgents.Service, agentRunner),
-        // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
-        tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
+        agents: agentRunner,
+        // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
+        tools: available,
       })
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
         {
           builtins: builtins.load({ cwd: cwd && SessionCwd.describe(cwd, environment.id) }),
           cwd: cwdInstructions.load(cwd, session.id),
+          secrets: envSecretInstructions.load(),
           discovery: discovery.load(),
           skills: skillInstructions.load(policy, exposure, ceilings),
           references: referenceInstructions.load(),
@@ -249,15 +285,8 @@ const layer = Layer.effect(
         // prompt-cache prefix: user-level catalog and guidance, then project instructions, then
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
-          CodeModeInstructions.make(
-            ForkCodeModeCatalog.adapt(tools.codeModeCatalog),
-            ForkCodeModeCatalog.signatureBudget,
-          ),
-          CodeModeAgents.instructions(
-            codeModeAgents && tools.codeModeCatalog !== undefined,
-            // Every agent sharing the exposure gets the same guide; agent() still asks the acting agent's rules.
-            Tool.listed(policy, { exposure, ceilings }, "subagent"),
-          ),
+          CodeModeInstructions.make(ForkCodeModeCatalog.adapt(tools.codeModeCatalog)),
+          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, delegate),
           loaded.mcp,
           loaded.references,
           loaded.skills,
@@ -265,34 +294,40 @@ const layer = Layer.effect(
           loaded.discovery,
           loaded.builtins,
           loaded.cwd,
+          loaded.secrets,
           loaded.entries,
           // Last: it changes whenever the user switches agents, so the sources above stay cached.
           AgentInstructions.make(agent.info),
         ]),
         tools,
+        ...(mode.repl === true ? { replModeKey: CodeModeRepl.modeKey(mode.agents) } : {}),
       }
+    })
+
+    const attachmentPaths = Effect.fn("SessionContext.attachmentPaths")(function* (
+      messages: ReadonlyArray<SessionMessage.Info>,
+    ) {
+      if (!blobs.supported || !(yield* flags.enabled("media_blob"))) return undefined
+      return SessionBlob.attachmentPaths(blobs, messages)
     })
 
     const load = Effect.fn("SessionContext.load")(function* (selection: Selection) {
       const model = yield* resolveModel(selection.session, { kind: "primary", agent: selection.agent.id })
-      const history = yield* SessionHistory.entriesForRunner(
-        db,
-        selection.session.id,
-        selection.instructions,
-        model.ref,
-      )
+      const history = yield* SessionHistory.entriesForRunner(db, selection.session.id, selection.instructions, model)
+      const messages = history.entries.map((entry) => entry.message)
       return {
         session: selection.session,
         agent: selection.agent,
         model,
         initial: history.initial,
-        messages: history.entries.map((entry) => entry.message),
+        messages,
         tools: selection.tools,
         dropped: cache ? yield* cache.dropped(selection.session.id) : [],
+        attachmentPaths: yield* attachmentPaths(messages),
       }
     })
 
-    return Service.of({ select, load, resolveModel, selectTitle, request })
+    return Service.of({ select, load, attachmentPaths, resolveModel, selectTitle, request })
   }),
 )
 
@@ -316,8 +351,10 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Agent.node,
+    BlobStore.node,
     CodeModeAgents.node,
     CodeModeApi.node,
+    Config.node,
     Model.node,
     Database.node,
     Environment.node,
@@ -333,6 +370,7 @@ export const node = makeLocationNode({
     Environments.node,
     McpInstructions.node,
     McpTool.node,
+    EnvSecretInstructions.node,
     Permission.node,
     ReferenceInstructions.node,
     SessionCwdInstructions.node,
@@ -341,6 +379,7 @@ export const node = makeLocationNode({
     SessionCache.node,
     SessionStore.node,
     SkillInstructions.node,
+    ThinkingSignature.node,
     Tool.node,
     WebSearch.node,
   ],

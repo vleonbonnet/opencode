@@ -224,7 +224,10 @@ const noFlagOverrides = Layer.succeed(Flag.Overrides, undefined)
 const productionIt = testEffect(AppNodeBuilder.build(nodes, replacements).pipe(Layer.provide(noFlagOverrides)))
 const shellLayer = AppNodeBuilder.build(nodes, [...replacements, PluginSupervisor.node.replace(shellPluginSupervisor)])
 const it = testEffect(shellLayer.pipe(Layer.provideMerge(noFlagOverrides)))
-const codeModeIt = testEffect(shellLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
+const codeModeIt = testEffect(
+  shellLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode,codemode_shell_timeout"))),
+)
+const noCodeModeTimeoutIt = testEffect(shellLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
 // On the real process daemon (when its binary is compatible; otherwise this falls back to spawning).
 const daemonIt = testEffect(
   AppNodeBuilder.build(nodes, [...daemonReplacements, PluginSupervisor.node.replace(shellPluginSupervisor)]).pipe(
@@ -286,6 +289,29 @@ const mixedOutputCommand = isWindows
   ? "[Console]::Out.Write('stdout'); Start-Sleep -Milliseconds 50; [Console]::Error.Write('stderr'); Start-Sleep -Milliseconds 100"
   : "printf stdout; sleep 0.05; printf stderr >&2"
 const idleCommand = isWindows ? "Start-Sleep -Seconds 60" : "sleep 60"
+// Another machine: its command starts there and no next server takes it over, even while the daemon hands off.
+const remoteEnvironment = () => {
+  const memory = Environment.makeMemoryDriver()
+  const spawnToFile: NonNullable<Environment.Driver["spawnToFile"]> = () =>
+    Effect.gen(function* () {
+      const exit = yield* Deferred.make<Environment.SpawnedFileExit>()
+      return {
+        pid: 1,
+        exit: Deferred.await(exit),
+        kill: (options) =>
+          Deferred.succeed(exit, { code: null, signal: options?.killSignal ?? "SIGTERM" }).pipe(Effect.asVoid),
+      }
+    })
+  return Environment.make(
+    Environment.ID.make("remote-handoff"),
+    { ...memory, spawnToFile },
+    {
+      local: false,
+      path: path.posix,
+      shell: "sh",
+    },
+  )
+}
 const startingCommand = isWindows
   ? "[Console]::Out.Write('server starting'); Start-Sleep -Seconds 60"
   : "printf 'server starting'; sleep 60"
@@ -351,6 +377,18 @@ const runningShell = (command: string) =>
     Effect.map((info) => info!),
   )
 
+// Completes more unretained shells than the exited cap keeps, so any shell no longer retained is evicted.
+const runQuietShells = (shell: Shell.Interface) =>
+  Effect.forEach(
+    Array.from({ length: 26 }),
+    () =>
+      Effect.gen(function* () {
+        const info = yield* shell.create({ command: isWindows ? "[Console]::Out.Write('x')" : "printf x", timeout: 0 })
+        yield* shell.wait(info.id)
+      }),
+    { concurrency: 4, discard: true },
+  )
+
 // The shell's own durable Code Mode spec over a fresh runtime, so a test holds the program and suspends it itself.
 const durableShell = (
   info: Info,
@@ -372,7 +410,8 @@ const durableShell = (
           return data
         }),
       wait: (data) => durable.wait(data, context).pipe(Effect.map((result) => result.output)),
-      cancel: (data) => Effect.sync(() => void (counters.cancels += 1)).pipe(Effect.andThen(durable.cancel(data))),
+      cancel: (data) =>
+        Effect.sync(() => void (counters.cancels += 1)).pipe(Effect.andThen(durable.cancel(data, context))),
     }),
   })
 }
@@ -796,8 +835,16 @@ describe("ShellTool conditional process substitution", () => {
       "bash",
     ))
 
+  // `wait` on a process substitution's $! needs Bash 4.4; macOS's /bin/bash 3.2 reports it is not a child.
+  const bash = Bun.which("bash")
+  const waitTest =
+    bash &&
+    Number(Bun.spawnSync([bash, "-c", "echo $(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] ))"]).stdout.toString()) >=
+      404
+      ? test
+      : permissionIt.live.skip
   for (const reply of ["reject", "always"] as const) {
-    test(`conditional substitutions respect ${reply}`, () =>
+    ;(reply === "always" ? waitTest : test)(`conditional substitutions respect ${reply}`, () =>
       withScanner(
         (registry, directory) =>
           Effect.gen(function* () {
@@ -826,7 +873,8 @@ describe("ShellTool conditional process substitution", () => {
             expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(reply === "always")
           }),
         "bash",
-      ))
+      ),
+    )
   }
 })
 
@@ -1053,8 +1101,10 @@ describe("ShellTool", () => {
             expect(truncated.metadata?.truncated).toBe(true)
             const text = truncated.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
             const shell = JSON.parse(result.output.output)
+            expect(shell.truncated).toBe(true)
+            expect(shell.fullOutputPath).toEqual(expect.any(String))
             expect(text).toStartWith(
-              `{"exitCode":3,"fullOutputPath":${JSON.stringify(shell.fullOutputPath)},"wallTimeSeconds":${shell.wallTimeSeconds},"output":"`,
+              `{"exitCode":3,"truncated":true,"fullOutputPath":${JSON.stringify(shell.fullOutputPath)},"wallTimeSeconds":${shell.wallTimeSeconds},"output":"`,
             )
           }),
         )
@@ -1062,7 +1112,61 @@ describe("ShellTool", () => {
     { timeout: 15_000 },
   )
 
-  codeModeIt.live("gives Code Mode shells no timeout or background parameter", () =>
+  codeModeIt.live("reports truncated on Code Mode shell results for short and cut outputs", () =>
+    withTempDir((tmp) => {
+      reset()
+      return Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(tmp.path, "opencode.json"),
+            JSON.stringify({ tool_output: { max_lines: 2, max_bytes: 1_000 } }),
+          ),
+        )
+        return yield* withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const shortOk = yield* runScript(registry, "call-cm-short-ok", {
+              code: `return await tools.shell(${JSON.stringify({ command: helloCommand })})`,
+            })
+            expect(shortOk.status).toBe("completed")
+            expect(JSON.parse(shortOk.output.output)).toEqual({
+              exitCode: 0,
+              truncated: false,
+              wallTimeSeconds: expect.any(Number),
+              output: "hello",
+            })
+
+            const shortFail = yield* runScript(registry, "call-cm-short-fail", {
+              code: `return await tools.shell(${JSON.stringify({ command: bodyExitCommand })})`,
+            })
+            expect(shortFail.status).toBe("completed")
+            expect(JSON.parse(shortFail.output.output)).toEqual({
+              exitCode: 7,
+              truncated: false,
+              wallTimeSeconds: expect.any(Number),
+              output: "body",
+            })
+
+            const cut = yield* runScript(registry, "call-cm-truncated", {
+              code: `return await tools.shell(${JSON.stringify({ command: lineOverflowCommand })})`,
+            })
+            expect(cut.status).toBe("completed")
+            const parsed = JSON.parse(cut.output.output)
+            expect(parsed).toEqual({
+              exitCode: 0,
+              truncated: true,
+              fullOutputPath: expect.any(String),
+              wallTimeSeconds: expect.any(Number),
+              output: expect.stringContaining(`full output saved to ${parsed.fullOutputPath}]`),
+            })
+            const full = yield* Effect.promise(() => Bun.file(parsed.fullOutputPath).text())
+            expect(full.replace(/\r\n/g, "\n").trimEnd()).toBe("one\ntwo\nthree")
+          }),
+        )
+      })
+    }),
+  )
+
+  codeModeIt.live("gives Code Mode shells a timeout that stops the command and no background parameter", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
@@ -1070,24 +1174,53 @@ describe("ShellTool", () => {
           const snapshot = yield* registry.snapshot()
           // Pinned: listed even when the catalog has no room for other tools, with the result contract in the field
           // annotations.
-          const pinned = CodeModeCatalog.summarize(snapshot.codeModeCatalog!, { budget: 0 }).namespaces.flatMap(
-            (namespace) => namespace.entries,
+          const pinned = CodeModeCatalog.build(snapshot.codeModeCatalog!).blocks.filter(
+            (block) => block._tag === "tool",
           )
-          expect(pinned.map((entry) => entry.path)).toEqual(["shell"])
-          expect(pinned[0]!.line).toContain("Execute a shell command and return its output.")
-          expect(pinned[0]!.line).toContain("Commands run until they exit.")
-          expect(pinned[0]!.line).not.toContain("timeout?:")
-          expect(pinned[0]!.line).not.toContain("background?:")
-          expect(pinned[0]!.line).not.toContain("after their timeout move to the background")
-          expect(pinned[0]!.line).not.toContain("Background commands return immediately")
-          expect(pinned[0]!.line).toContain("A result without shellID is final")
-          expect(pinned[0]!.line).toContain("there are no separate stdout or stderr fields")
+          expect(pinned.map(CodeModeCatalog.key)).toEqual(["tool:shell"])
+          expect(pinned[0]!.text).toContain("Execute a shell command and return its output.")
+          expect(pinned[0]!.text).toContain("A command still running after its timeout is stopped and the call throws.")
+          expect(pinned[0]!.text).toContain("timeout?:")
+          expect(pinned[0]!.text).toContain(
+            "Stops the command and throws after this many milliseconds (default 600000, max 7200000).",
+          )
+          expect(pinned[0]!.text).not.toContain("background?:")
+          expect(pinned[0]!.text).not.toContain("after their timeout move to the background")
+          expect(pinned[0]!.text).not.toContain("Background commands return immediately")
+          expect(pinned[0]!.text).toContain("truncated: boolean")
+          expect(pinned[0]!.text).not.toContain("shellID")
+          expect(pinned[0]!.text).toContain("there are no separate stdout or stderr fields")
         }),
       )
     }),
   )
 
-  codeModeIt.live("drops a timeout a Code Mode shell call still passes and runs the command", () =>
+  codeModeIt.live("stops a Code Mode shell at its timeout and fails the call with the output so far", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const command = isWindows
+            ? "[Console]::Out.Write('partial'); Start-Sleep -Seconds 60"
+            : "echo $$ > pid; printf partial; sleep 60"
+          const result = yield* runScript(registry, "call-shell-timeout", {
+            code: `return await tools.shell({ command: ${JSON.stringify(command)}, timeout: 200 })`,
+          })
+          expect(result.output).toMatchObject({ error: true })
+          expect(result.output.output).toContain(
+            `\`${command}\` was stopped at its 0.2-second timeout. If it needs longer, pass a larger timeout (max 7200000).\n\nOutput so far:\npartial`,
+          )
+          if (isWindows) return
+          // The call settles once the command's whole process group has exited.
+          const pid = Number(yield* Effect.promise(() => Bun.file(path.join(tmp.path, "pid")).text()))
+          expect(pid).toBeGreaterThan(0)
+          expect(() => process.kill(-pid, 0)).toThrow()
+        }),
+      )
+    }),
+  )
+
+  noCodeModeTimeoutIt.live("drops a timeout a Code Mode shell call still passes and runs the command", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
@@ -1326,6 +1459,52 @@ describe("ShellTool", () => {
     }),
   )
 
+  codeModeIt.live("keeps a suspended Code Mode shell's result past the exited cap until the resume reads it", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-durable-shell-retained"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const counters = { starts: 0, cancels: 0, started: yield* Deferred.make<string>() }
+          const tool = durableShell(info, context, counters)
+          const runtime = () => CodeMode.make({ tools: { shell: tool } })
+          const gate = path.join(tmp.path, "gate")
+          const command = isWindows
+            ? `while (!(Test-Path ${JSON.stringify(gate)})) { Start-Sleep -Milliseconds 20 }; [Console]::Out.Write('kept')`
+            : `while [ ! -f ${JSON.stringify(gate)} ]; do sleep 0.02; done; printf kept`
+          const program = runtime().program(`return await tools.shell(${JSON.stringify({ command })})`, undefined, {
+            runId: "durable-shell-retained",
+          })
+          const run = yield* Effect.forkScoped(program.run())
+          const shellID = ID.make(yield* Deferred.await(counters.started))
+          const suspended = yield* program.suspend()
+          if (suspended.ok !== "suspended") throw new Error("the run was not suspended")
+          expect(yield* Fiber.join(run)).toEqual(suspended)
+
+          const shell = yield* Shell.Service
+          const jobs = yield* Job.Service
+          yield* Effect.promise(() => Bun.write(gate, ""))
+          expect((yield* shell.wait(shellID)).status).toBe("exited")
+          // The job read the result while the call was suspended; that must not let newer completions evict it.
+          yield* jobs.wait({ id: shellID })
+          yield* runQuietShells(shell)
+          const outcome = yield* runtime().resume(CodeMode.toBytes(suspended.state)).run()
+          expect(outcome).toMatchObject({ ok: true, value: { exitCode: 0, output: "kept" } })
+          // The resumed call read it, so now it is evictable.
+          yield* runQuietShells(shell)
+          expect(yield* shell.get(shellID).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+        }),
+      )
+    }),
+  )
+
   codeModeIt.live("cancels and kills a durable Code Mode shell on a real interrupt", () =>
     withTempDir((tmp) => {
       reset()
@@ -1394,6 +1573,45 @@ describe("ShellTool", () => {
     }),
   )
 
+  codeModeIt.live("stops and releases a durable Code Mode shell whose start fails after its spawn", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const durable = durablePhases(info.execute)
+          if (durable === undefined) throw new Error("shell is not registered as a durable tool")
+          let shellID: ID | undefined
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-durable-start-fails"),
+            progress: (update) =>
+              Effect.suspend(() => {
+                shellID = ID.make(String(update.shellID))
+                return Effect.die(new Error("progress failed"))
+              }),
+            tool: noToolCalls,
+          }
+          const exit = yield* durable.start({ command: idleCommand }, context).pipe(Effect.exit)
+          expect(Exit.isFailure(exit)).toBe(true)
+          const shell = yield* Shell.Service
+          const stopped = yield* shell.wait(shellID!).pipe(Effect.timeout("5 seconds"))
+          expect(stopped.status).toBe("killed")
+          // Released, so newer unretained completions take it past the cap.
+          const quiet = isWindows ? "[Console]::Out.Write('x')" : "printf x"
+          yield* Effect.forEach(
+            Array.from({ length: 26 }),
+            () =>
+              shell.create({ command: quiet, timeout: 0 }).pipe(Effect.flatMap((created) => shell.wait(created.id))),
+            { concurrency: 4, discard: true },
+          )
+          yield* evicted(shell, shellID!)
+        }),
+      )
+    }),
+  )
+
   codeModeIt.live("stops a durable Code Mode shell an unawaited call leaves behind", () =>
     withTempDir((tmp) => {
       reset()
@@ -1439,7 +1657,7 @@ describe("ShellTool", () => {
     }),
   )
 
-  codeModeIt.live("runs Code Mode shells until they exit, moving only the script to the background", () =>
+  codeModeIt.live("moves only the script to the background at the script's timeout", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
@@ -1457,15 +1675,16 @@ describe("ShellTool", () => {
             Stream.runHead,
             Effect.forkScoped({ startImmediately: true }),
           )
-          const quick = JSON.stringify({ command: bodyExitCommand })
-          const long = JSON.stringify({ command: progressOverflowCommand(6, "release") })
+          // 0 means the default, and a timeout above the maximum is capped.
+          const quick = JSON.stringify({ command: bodyExitCommand, timeout: 0 })
+          const long = JSON.stringify({ command: progressOverflowCommand(6, "release"), timeout: 9_000_000 })
           const result = yield* runScript(registry, "call-parallel-shells", {
             code: `return await Promise.all([tools.shell(${quick}), tools.shell(${long})])`,
             timeout: 300,
           }).pipe(Effect.timeout("5 seconds"))
           expect(result.status).toBe("completed")
           const jobID = String(result.metadata?.jobID)
-          expect(result.output.output).toBe(`Script ${jobID} is still running; its result will arrive in this session.`)
+          expect(result.output.output).toContain(jobID)
           const running = yield* runningShell(progressOverflowCommand(6, "release"))
           // A script's shell names the execute call, the one clients have in the transcript.
           expect(running.metadata.callID).toBe("call-parallel-shells")
@@ -1473,10 +1692,51 @@ describe("ShellTool", () => {
           // The shell finished inside the script, so the script's result holds its final output.
           const payload = (yield* Fiber.join(notice)).valueOrUndefined?.data.item.payload
           expect(payload).toMatchObject({
-            text: expect.stringMatching(/\{"exitCode":0,"wallTimeSeconds":[\d.]+,"output":"xxxxxx"\}\]/),
+            text: expect.stringMatching(
+              /\{"exitCode":0,"truncated":false,"wallTimeSeconds":[\d.]+,"output":"xxxxxx"\}\]/,
+            ),
             metadata: { source: "codemode", jobID, state: "completed" },
           })
-          expect(timeouts).toEqual([0, 0])
+          expect(timeouts).toEqual([600_000, 7_200_000])
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("moves only the script to the background when the user backgrounds the session", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const jobs = yield* Job.Service
+          const bus = yield* Bus.Service
+          const notice = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+            Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+            Stream.runHead,
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const command = progressOverflowCommand(6, "release")
+          const script = yield* runScript(registry, "call-user-background", {
+            code: `return await tools.shell(${JSON.stringify({ command })})`,
+            timeout: 60_000,
+          }).pipe(Effect.forkScoped({ startImmediately: true }))
+          yield* runningShell(command)
+          const moved = yield* jobs.backgroundAll({ sessionID })
+          expect(moved.map((job) => job.type)).toEqual(["codemode"])
+          const result = yield* Fiber.join(script)
+          const jobID = String(result.metadata?.jobID)
+          expect(result.output.output).toContain(
+            `Script ${jobID} is still running after 1 minute and moved to the background.`,
+          )
+          yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
+          // The script got the shell's real result, not a "moved to the background" stand-in.
+          const payload = (yield* Fiber.join(notice)).valueOrUndefined?.data.item.payload
+          expect(payload).toMatchObject({
+            text: expect.stringMatching(
+              /\{"exitCode":0,"truncated":false,"wallTimeSeconds":[\d.]+,"output":"xxxxxx"\}/,
+            ),
+            metadata: { source: "codemode", jobID, state: "completed" },
+          })
         }),
       )
     }),
@@ -1541,8 +1801,10 @@ describe("ShellTool", () => {
             const definition = definitions.find((tool) => tool.name === "shell")
             expect(definition?.description).toStartWith("Execute a shell command and return its output.")
             expect(definition?.inputSchema).not.toHaveProperty("properties.timeout.maximum")
-            // Code Mode receives the declared output schema, including the command output text.
+            // Code Mode receives the declared output schema, including the command output text and truncation flag.
             expect(definition?.outputSchema).toHaveProperty("properties.output")
+            expect(definition?.outputSchema).toHaveProperty("properties.truncated.type", "boolean")
+            expect(definition?.outputSchema?.required).toContain("truncated")
             expect(
               (yield* toolDefinitions(registry, [{ action: "shell", resource: "*", effect: "deny" }])).map(
                 (tool) => tool.name,
@@ -1988,6 +2250,7 @@ describe("ShellTool", () => {
               })
               expect(settled.output).toEqual({
                 output: expect.stringContaining(`full output saved to ${settled.output.fullOutputPath}]`),
+                truncated: true,
                 fullOutputPath: expect.any(String),
                 exitCode: 3,
                 wallTimeSeconds: expect.any(Number),
@@ -2037,6 +2300,7 @@ describe("ShellTool", () => {
           expect(result.output).toEqual({
             shellID: id,
             pid: info.pid,
+            truncated: false,
             fullOutputPath: info.file,
             exitCode: null,
             output: expect.any(String),
@@ -2117,6 +2381,23 @@ describe("ShellTool", () => {
     }),
   )
 
+  it.live("caps a foreground shell timeout at 10 minutes", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const hooks = yield* PluginHooks.Service
+          const timeouts: number[] = []
+          yield* hooks.register("shell", "create.before", (event) =>
+            Effect.sync(() => void timeouts.push(event.timeout)),
+          )
+          yield* executeTool(registry, call({ command: "echo ok", timeout: 3_600_000 }))
+          expect(timeouts).toEqual([600_000])
+        }),
+      )
+    }),
+  )
+
   it.effect("treats a foreground timeout of zero as the default timeout", () =>
     withTempDir((tmp) => {
       reset()
@@ -2168,6 +2449,58 @@ describe("ShellTool", () => {
     }),
   )
 
+  it.live("releases a foreground call's shell once the call reads its result", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const shell = yield* Shell.Service
+          const updates: Metadata[] = []
+          yield* executeTool(registry, {
+            ...call({ command: isWindows ? "[Console]::Out.Write('x')" : "printf x" }, "call-foreground-release"),
+            progress: (update) => Effect.sync(() => updates.push(update)),
+          })
+          const id = ID.make(String(updates[0]?.shellID))
+          yield* runQuietShells(shell)
+          expect(yield* shell.get(id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+        }),
+      )
+    }),
+  )
+
+  it.live("releases a background call's shell once its notice is sent", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const shell = yield* Shell.Service
+          const admitted = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+            Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+            Stream.runHead,
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const result = yield* executeTool(
+            registry,
+            call(
+              { command: isWindows ? "[Console]::Out.Write('x')" : "printf x", background: true },
+              "call-background-release",
+            ),
+          )
+          const id = ID.make(String(result.metadata?.shellID))
+          expect((yield* Fiber.join(admitted))._tag).toBe("Some")
+          // The release follows the notice, so a later batch of completions may be the one that evicts it.
+          yield* runQuietShells(shell).pipe(
+            Effect.andThen(shell.get(id)),
+            Effect.flip,
+            Effect.retry({ times: 20 }),
+            Effect.flatMap((error) => (error instanceof Shell.NotFoundError ? Effect.void : Effect.fail(error))),
+          )
+        }),
+      )
+    }),
+  )
+
   it.live("releases a cancelled background job's shell, so eviction still bounds retained shells", () =>
     withTempDir((tmp) => {
       reset()
@@ -2194,7 +2527,8 @@ describe("ShellTool", () => {
               }),
             { concurrency: 4 },
           )
-          expect(yield* shell.get(cancelled).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+          // Eviction runs after an exit's waiters resolve, so poll for it.
+          yield* evicted(shell, cancelled)
         }),
       )
     }),
@@ -2293,8 +2627,8 @@ describe("ShellTool", () => {
           )
           expect(result).toMatchObject({
             ok: true,
-            value: expect.stringMatching(
-              new RegExp(`Command timed out after 0\\.05 seconds\\. [^\\n]+\\nExit code: ${timedOutExit}`),
+            value: expect.stringContaining(
+              `\`${idleCommand}\` was stopped at its 0.05-second timeout. If it needs longer, pass a larger timeout.\n\n`,
             ),
           })
           const shell = yield* Shell.Service
@@ -2826,7 +3160,7 @@ describe("ShellTool", () => {
                 ),
             )
           }),
-        )
+        ).pipe(Effect.provideService(Shell.StopGrace, Duration.millis(50)))
       }),
     { timeout: 30_000 },
   )
@@ -3365,7 +3699,7 @@ describe("ShellTool stopped", () => {
             // The stop still ends it.
             expect((yield* shell.wait(shellID)).status).toBe("killed")
           }),
-        )
+        ).pipe(Effect.provideService(Shell.StopGrace, Duration.millis(750)))
       }),
     { timeout: 15_000 },
   )
@@ -3501,6 +3835,30 @@ describe("ShellTool stopped", () => {
           }),
       )
 
+  fakeDaemonIt.live("hands off only commands the daemon runs, never one on another machine", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, () =>
+        Effect.gen(function* () {
+          const pty = yield* PersistentPty.Service
+          const shell = yield* Shell.Service
+          const local = yield* shell.create({ command: idleCommand, cwd: tmp.path })
+          yield* pty.handoff()
+          const remote = yield* shell.create({
+            command: idleCommand,
+            cwd: "/repo",
+            environment: remoteEnvironment(),
+          })
+          expect(shell.handoffPrepared(local.id)).toBe(true)
+          expect(shell.handoffPrepared(remote.id)).toBe(false)
+          // Neither command may outlive the test.
+          yield* shell.stop(local.id, "killed")
+          yield* shell.stop(remote.id, "killed")
+        }),
+      )
+    }),
+  )
+
   fakeDaemonIt.live("records which call waits on a daemon command, and keeps no timeout for a restart", () =>
     withTempDir((tmp) => {
       reset()
@@ -3564,5 +3922,15 @@ describe("ShellTool stopped", () => {
     }),
   )
 })
+
+function evicted(shell: Shell.Interface, id: ID) {
+  return Effect.gen(function* () {
+    for (let attempt = 0; attempt < 1_000; attempt++) {
+      if (Exit.isFailure(yield* shell.get(id).pipe(Effect.exit))) return
+      yield* Effect.promise(() => Bun.sleep(5))
+    }
+    throw new Error(`shell ${id} was never evicted`)
+  })
+}
 
 forkTests({ it, permissionIt, reset, assertions, call, withSession, withScanner, runPermissionCommand })

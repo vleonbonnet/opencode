@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
-import { LanguageModel, Message, SystemPart } from "@opencode/ai/effect"
-import { mergeJsonRecords, mergeTransport } from "@opencode/ai/route"
-import { AnthropicMessages, OpenAIChat } from "@opencode/ai/protocols"
-import { AmazonBedrock, AmazonBedrockMantle, GoogleVertexMessages, MiniMax } from "@opencode/ai/providers"
+import { Message, SystemPart, type LanguageModel, type RequestOptions } from "@opencode/ai/effect"
+import { ChatCompletions, Messages } from "@opencode/ai/apis"
+import { mergeJsonRecords, mergeTransport } from "@opencode/ai/fork"
+import { amazonBedrock, googleVertex, minimax } from "@opencode/ai/providers"
 import { compileRequest } from "@opencode/ai/testing"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
@@ -13,9 +13,10 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { DateTime, Effect } from "effect"
+import { Context, DateTime, Effect } from "effect"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
+import { languageModel } from "../../../ai/test/lib/model"
 
 const it = testEffect(PluginTestLayer)
 
@@ -28,9 +29,23 @@ const session = Session.Info.make({
   location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
 })
 const transport = SessionModelTransport.Service.of({
-  bind: () => ({ execute: () => Effect.die("unused WebSocket execution") }),
+  context: () => Context.empty(),
   close: () => Effect.void,
   closeAll: Effect.void,
+})
+
+const anthropicModel = (id: string, provider = "anthropic") =>
+  languageModel({ id, provider, api: Messages.with({ baseURL: "https://api.anthropic.com/v1" }) })
+
+/** MODEL with OPTIONS over its own, `native` and `http` field by field. */
+const withOptions = (model: LanguageModel, options: RequestOptions): LanguageModel => ({
+  ...model,
+  options: {
+    ...model.options,
+    ...options,
+    native: { ...model.options?.native, ...options.native },
+    http: { ...model.options?.http, ...options.http },
+  },
 })
 
 /** The body a request sends: the protocol's lowering with the HTTP body overlaid, as the HTTP transport does. */
@@ -57,20 +72,19 @@ const thinkingOf = (body: Record<string, unknown>) => body.thinking
 const converseThinking = (body: Record<string, unknown>) =>
   (body.additionalModelRequestFields as Record<string, unknown> | undefined)?.thinking
 
-const adaptive = (model: LanguageModel) =>
-  LanguageModel.update(model, { options: { providerOptions: { thinking: { type: "adaptive" } } } })
+const adaptive = (model: LanguageModel) => withOptions(model, { native: { thinking: { type: "adaptive" } } })
 
 describe("SessionModelRequest thinking display", () => {
   const messages = {
-    Anthropic: AnthropicMessages.route.model({ id: "claude-opus-5-5" }),
-    "GitHub Copilot Claude": AnthropicMessages.route.model({ id: "claude-opus-5.5", provider: "github-copilot" }),
-    "Vertex Claude": GoogleVertexMessages.configure({
-      accessToken: "fixture",
-      project: "project",
-      location: "us-east5",
-    }).model("claude-opus-4-7"),
-    "Bedrock Mantle Claude": AmazonBedrockMantle.configure({ apiKey: "fixture", region: "us-east-1" }).messages(
+    Anthropic: anthropicModel("claude-opus-5-5"),
+    "GitHub Copilot Claude": anthropicModel("claude-opus-5.5", "github-copilot"),
+    "Vertex Claude": googleVertex({ accessToken: "fixture", project: "project", location: "us-east5" }).model(
+      "claude-opus-4-7",
+      { api: "messages" },
+    ),
+    "Bedrock Mantle Claude": amazonBedrock({ apiKey: "fixture", region: "us-east-1" }).model(
       "anthropic.claude-sonnet-4-6",
+      { api: "messages" },
     ),
   } satisfies Record<string, LanguageModel>
 
@@ -88,25 +102,24 @@ describe("SessionModelRequest thinking display", () => {
   it.effect("asks a Claude 5 request that leaves thinking out for summarized adaptive thinking", () =>
     Effect.gen(function* () {
       // Claude 5.1 and later also bind thinking blocks; the display joins that binding.
-      expect(thinkingOf(yield* sent(AnthropicMessages.route.model({ id: "claude-opus-5-5" })))).toEqual({
+      expect(thinkingOf(yield* sent(anthropicModel("claude-opus-5-5")))).toEqual({
         type: "adaptive",
         display: "summarized",
         block_binding: { prefix_mismatch_behavior: "drop_block" },
       })
-      expect(thinkingOf(yield* sent(AnthropicMessages.route.model({ id: "claude-sonnet-5" })))).toEqual({
+      expect(thinkingOf(yield* sent(anthropicModel("claude-sonnet-5")))).toEqual({
         type: "adaptive",
         display: "summarized",
       })
       // Claude 4.8 does not think unless asked to, so nothing is added.
-      expect(thinkingOf(yield* sent(AnthropicMessages.route.model({ id: "claude-opus-4-8" })))).toBeUndefined()
+      expect(thinkingOf(yield* sent(anthropicModel("claude-opus-4-8")))).toBeUndefined()
     }),
   )
 
   it.effect("keeps an explicit display, other thinking modes and non-Claude models as they are", () =>
     Effect.gen(function* () {
-      const claude = AnthropicMessages.route.model({ id: "claude-opus-4-7" })
-      const thinking = (value: Record<string, unknown>) =>
-        LanguageModel.update(claude, { options: { providerOptions: { thinking: value } } })
+      const claude = anthropicModel("claude-opus-4-7")
+      const thinking = (value: Record<string, unknown>) => withOptions(claude, { native: { thinking: value } })
 
       expect(thinkingOf(yield* sent(thinking({ type: "adaptive", display: "omitted" })))).toEqual({
         type: "adaptive",
@@ -117,21 +130,23 @@ describe("SessionModelRequest thinking display", () => {
         type: "enabled",
         budget_tokens: 4_000,
       })
-      expect(
-        thinkingOf(yield* sent(adaptive(MiniMax.configure({ apiKey: "fixture" }).messages("MiniMax-M3")))),
-      ).toEqual({ type: "adaptive" })
-      expect(thinkingOf(yield* sent(OpenAIChat.route.model({ id: "gpt-5.5" })))).toBeUndefined()
+      expect(thinkingOf(yield* sent(adaptive(minimax({ apiKey: "fixture" }).model("MiniMax-M3"))))).toEqual({
+        type: "adaptive",
+      })
+      const chat = languageModel({
+        id: "gpt-5.5",
+        provider: "openai",
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
+      })
+      expect(thinkingOf(yield* sent(chat))).toBeUndefined()
     }),
   )
 
   it.effect("adds the display where a body overlay chooses adaptive thinking", () =>
     Effect.gen(function* () {
-      const claude = AnthropicMessages.route.model({ id: "claude-opus-4-7" })
-      const overlaid = LanguageModel.update(claude, {
-        options: {
-          providerOptions: { thinking: { type: "enabled", budgetTokens: 4_000 } },
-          http: { body: { thinking: { type: "adaptive" } } },
-        },
+      const overlaid = withOptions(anthropicModel("claude-opus-4-7"), {
+        native: { thinking: { type: "enabled", budgetTokens: 4_000 } },
+        http: { body: { thinking: { type: "adaptive" } } },
       })
 
       expect(thinkingOf(yield* sent(overlaid))).toEqual({
@@ -144,13 +159,11 @@ describe("SessionModelRequest thinking display", () => {
 
   it.effect("asks Claude on Bedrock Converse for summarized adaptive thinking", () =>
     Effect.gen(function* () {
-      const bedrock = AmazonBedrock.configure({ apiKey: "fixture", region: "us-east-1" })
+      const bedrock = amazonBedrock({ apiKey: "fixture", region: "us-east-1" })
       // Variants send Converse's adaptive thinking through the body.
       const body = (id: string, thinking: Record<string, unknown>) =>
-        LanguageModel.update(bedrock.model(id), {
-          options: {
-            http: { body: { additionalModelRequestFields: { thinking, output_config: { effort: "high" } } } },
-          },
+        withOptions(bedrock.model(id), {
+          http: { body: { additionalModelRequestFields: { thinking, output_config: { effort: "high" } } } },
         })
 
       expect(converseThinking(yield* sent(body("anthropic.claude-sonnet-4-6", { type: "adaptive" })))).toEqual({
@@ -169,8 +182,8 @@ describe("SessionModelRequest thinking display", () => {
       expect(
         converseThinking(yield* sent(body("anthropic.claude-opus-4-7", { type: "adaptive", display: "omitted" }))),
       ).toEqual({ type: "adaptive", display: "omitted" })
-      const manual = LanguageModel.update(bedrock.model("anthropic.claude-sonnet-4-5"), {
-        options: { providerOptions: { thinking: { type: "enabled", budgetTokens: 4_000 } } },
+      const manual = withOptions(bedrock.model("anthropic.claude-sonnet-4-5"), {
+        native: { thinking: { type: "enabled", budgetTokens: 4_000 } },
       })
       expect(converseThinking(yield* sent(manual))).toEqual({ type: "enabled", budget_tokens: 4_000 })
       expect(converseThinking(yield* sent(bedrock.model("anthropic.claude-opus-4-8")))).toBeUndefined()

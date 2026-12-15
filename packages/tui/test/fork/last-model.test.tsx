@@ -18,19 +18,12 @@ test("starts a new session on the server's last model, with its variant, instead
   expect(server.locations).toContain(directory)
 })
 
-test("starts on the server's answer whole, ahead of the variant and speed model.json saved for the model", async () => {
+test("starts on the server's answer whole, ahead of the variant model.json saved for the model", async () => {
   const server = lastModel({ providerID: "provider", id: "second", variant: "high" })
   await using setup = await renderLocal({
-    models: [
-      model("first"),
-      model("second", ["low", "high"]),
-      {
-        ...model("second-fast", ["low", "high"]),
-        experimental: { speed: { base: "second", id: "fast", faster: true } },
-      },
-    ],
+    models: [model("first"), model("second", ["low", "high"])],
     // Saved for another project: the server's answer is this one's pick.
-    preferences: { variant: { "provider/second": "low" }, speed: { "provider/second": "fast" } },
+    preferences: { variant: { "provider/second": "low" } },
     fetch: server.fetch,
   })
   await until(() => setup.local.model.selection()?.modelID === "second")

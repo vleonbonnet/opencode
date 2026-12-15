@@ -10,10 +10,9 @@ export * as CacheGate from "./gate.js"
 // The runner builds each request as upstream does; `build` names what it adds. A dry run goes through `consent`, and
 // the runner builds again with the consent it returns.
 
-import { AI, AIError, type LLMRequest } from "@opencode/ai/effect"
-import type { StreamOptions } from "@opencode/ai/route"
+import { AI, AIError, type LLMRequest, type StreamOptions } from "@opencode/ai/effect"
 import { STALE_THINKING_ERROR } from "@opencode/schema/session-cache"
-import { Effect, Exit, Option, Stream } from "effect"
+import { Context, Effect, Exit, Option, Stream } from "effect"
 import { StepFailedError } from "../error.js"
 import type { SessionMessage } from "../message.js"
 import type { SessionRunnerModel } from "../runner/model.js"
@@ -50,14 +49,19 @@ export interface Build {
   readonly pending?: Consent
 }
 
+/** A prepared request: the context provides the WebSocket pool its options may name. */
+type Prepared = {
+  readonly request: LLMRequest
+  readonly options: StreamOptions
+  readonly context?: Context.Context<never>
+}
+
 /** Run a dry-run request's stream to the wire and return what it left in CAPTURE. Nothing is sent. */
-export const capture = (
-  llm: AI.Interface,
-  prepared: { readonly request: LLMRequest; readonly options: StreamOptions },
-  holder: CacheWire.Capture,
-) =>
+export const capture = (llm: AI.Interface, prepared: Prepared, holder: CacheWire.Capture) =>
   Effect.gen(function* () {
-    const exit = yield* llm.stream(prepared.request, prepared.options).pipe(Stream.runDrain, Effect.exit)
+    const exit = yield* llm
+      .stream(prepared.request, prepared.options)
+      .pipe(Stream.provideContext(prepared.context ?? Context.empty()), Stream.runDrain, Effect.exit)
     return { captured: holder.request, exit } as {
       readonly captured?: CacheWire.Captured
       readonly exit: Exit.Exit<void, unknown>
@@ -144,7 +148,7 @@ export const make = Effect.gen(function* () {
   const consent = Effect.fn("CacheGate.consent")(function* (input: {
     readonly sessionID: SessionSchema.ID
     readonly build: Build
-    readonly prepared: { readonly request: LLMRequest; readonly options: StreamOptions }
+    readonly prepared: Prepared
     /** The Step's history, in which converted blocks are found. */
     readonly messages: ReadonlyArray<SessionMessage.Info>
   }) {

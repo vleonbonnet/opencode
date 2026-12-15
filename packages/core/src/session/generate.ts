@@ -11,7 +11,11 @@ import { Plugin } from "../plugin/service.js"
 import type { Instructions } from "../instructions/index.js"
 import { SessionContext } from "./context.js"
 import { SessionEvent } from "./event.js"
-import type { AgentNotFoundError } from "./error.js"
+import type { PromptInput } from "@opencode/schema/prompt-input"
+import type { Skill } from "../skill.js"
+import { SessionPrompt } from "./prompt.js"
+import { canInline, userContent } from "./runner/to-llm-message.js"
+import { type AgentNotFoundError, AttachmentError, type SkillNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { SessionModelRequest } from "./model-request.js"
 import { ModelRetry } from "../model-retry.js"
@@ -27,6 +31,9 @@ import { SessionCache } from "./cache/service.js"
 import { SessionMessage } from "./message.js"
 
 export type Error =
+  | AttachmentError
+  | SkillNotFoundError
+  | Skill.LoadError
   | AgentNotFoundError
   | Instructions.InitializationBlocked
   | SessionRunnerModel.Error
@@ -45,6 +52,8 @@ export const OUTPUT_TOOL = "respond"
 export interface Input {
   readonly session: SessionSchema.Info
   readonly prompt: string
+  readonly files?: PromptInput.Prompt["files"]
+  readonly skills?: PromptInput.Prompt["skills"]
   /** Without history, the request carries only `system` and `prompt`, not the Session's instructions or messages. */
   readonly history?: boolean
   readonly system?: string
@@ -53,6 +62,23 @@ export interface Input {
   /** A JSON Schema with an object root. The model must answer by calling {@link OUTPUT_TOOL} with matching arguments. */
   readonly output?: JsonSchema.JsonSchema
 }
+
+const userMessage = Effect.fnUntraced(function* (input: Input) {
+  if (!input.files?.length && !input.skills?.length) return Message.user(input.prompt)
+  const prompt = yield* SessionPrompt.materialize(
+    { text: input.prompt, files: input.files, skills: input.skills },
+    { stage: false },
+  )
+  // Transient requests have no follow-up tool calls to read opaque binaries from disk.
+  for (const file of prompt.files ?? []) {
+    if (!canInline(file))
+      return yield* new AttachmentError({
+        uri: file.name ?? "attachment",
+        message: `Cannot include ${file.name ?? "this attachment"} in a one-shot answer (${file.mime}).`,
+      })
+  }
+  return Message.user(userContent(prompt))
+})
 
 /**
  * Generates text from current Session context without mutating history.
@@ -71,6 +97,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
   return yield* Effect.gen(function* () {
     yield* Plugin.awaitActivation
     const context = yield* SessionContext.Service
+    const message = yield* userMessage(input)
     const cache = Option.getOrUndefined(yield* Effect.serviceOption(SessionCache.Service))
     // Without history, skip context.select() (MCP flush, tool snapshot, and instruction loading) so parallel llm() calls
     // don't pay full session-preflight overhead only to discard the result.
@@ -87,7 +114,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             model,
             tools: input.output === undefined ? undefined : outputTools(input.output),
             system: input.system === undefined ? [] : [SystemPart.make(input.system)],
-            messages: [Message.user(input.prompt)],
+            messages: [message],
             ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
           })
           return { session: input.session, model, prepared: req }
@@ -102,7 +129,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             database.db,
             selection.session.id,
             selection.instructions,
-            model.ref,
+            model,
           )
           const transcript = SessionModelRequest.baseTranscript({
             agent: selection.agent.info,
@@ -111,6 +138,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             initial: history.initial,
             messages: history.messages,
             dropped: cache ? yield* cache.dropped(selection.session.id) : [],
+            attachmentPaths: yield* context.attachmentPaths(history.messages),
           })
           const req = yield* context.request.generate({
             session: selection.session,
@@ -121,7 +149,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             messages: [
               ...transcript.messages,
               ...(history.instructionUpdate ? [Message.system(history.instructionUpdate)] : []),
-              Message.user(input.prompt),
+              message,
             ],
             ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
             cacheKey,
@@ -183,7 +211,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
 
 const isToolChoiceRejected = (error: unknown): error is AIError => {
   if (!(error instanceof AIError)) return false
-  if (error.reason._tag === "UnsupportedOperation") return true
+  if (error.reason._tag === "Unsupported") return true
   if (error.reason._tag !== "InvalidRequest") return false
   if (error.reason.parameter === "tool_choice" || error.reason.parameter === "toolChoice") return true
   return /tool[_ ]?choice/i.test(`${error.reason.message}\n${error.reason.body ?? ""}`)

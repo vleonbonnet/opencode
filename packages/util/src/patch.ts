@@ -157,11 +157,8 @@ export function derive(path: string, chunks: ReadonlyArray<UpdateFileChunk>, ori
       }),
     )
   }
-  // A trailing empty line is the final newline, which every patched file ends with.
-  if (lines.at(-1) === "") {
-    lines.pop()
-    endings.pop()
-  }
+  // The split removed the file's terminating newline; each line gets its ending back, so the file ends with exactly one
+  // and keeps any trailing blank line.
   const next = Bom.split(lines.map((line, index) => line + (endings[index] ?? fallback)).join(""))
   return { content: next.text, bom: source.bom || next.bom }
 }
@@ -407,6 +404,7 @@ const trim = (left: string, right: string) => left.trim() === right.trim()
 const normalized = (left: string, right: string) => normalize(left.trim()) === normalize(right.trim())
 const normalize = (value: string) =>
   value
+    .normalize("NFC")
     .replace(/[‘’‚‛]/g, "'")
     .replace(/[“”„‟]/g, '"')
     .replace(/[‐‑‒–—―−]/g, "-")

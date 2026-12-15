@@ -1,13 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { ai } from "@opencode/ai/effect"
-import { AnthropicMessages, OpenAIResponses } from "@opencode/ai/protocols"
-import { Auth } from "@opencode/ai/route"
+import { ai, WebSocket } from "@opencode/ai/effect"
+import { ChatCompletions, Messages, Responses } from "@opencode/ai/apis"
+import { WebSocketPool, type WebSocketChannelExecutor } from "@opencode/ai/fork"
 import { CacheLedger } from "@opencode/core/session/cache/ledger"
 import { CacheModel } from "@opencode/core/session/cache/model"
 import { CacheWire } from "@opencode/core/session/cache/wire"
 import { UNKNOWN_BINDING } from "@opencode/schema/session-cache"
-import { Cause, Effect, Exit } from "effect"
+import { Cause, Context, Effect, Exit } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
+import { languageModel } from "../../../ai/test/lib/model"
 import { staleSignature } from "./lib/session-cache"
 
 // Request shapes mirror what the Anthropic Messages and OpenAI-compatible protocols put on the wire for Sessions.
@@ -1479,24 +1480,51 @@ describe("CacheLedger pending sends", () => {
 })
 
 describe("CacheModel.checksThinking", () => {
-  const anthropic = (id: string) => AnthropicMessages.route.model({ id })
+  const anthropic = (id: string) =>
+    languageModel({ id, provider: "anthropic", api: Messages.with({ baseURL: "https://api.anthropic.test/v1" }) })
   test("only Anthropic Messages models that bind thinking are checked", () => {
     expect(CacheModel.checksThinking(anthropic("claude-fable-5-1"))).toBe(true)
     expect(CacheModel.checksThinking(anthropic("claude-opus-4-8"))).toBe(false)
-    expect(CacheModel.checksThinking(OpenAIResponses.route.model({ id: "gpt-5.5" }))).toBe(false)
-    // An AI SDK route posts Anthropic bodies but builds them itself: nothing chooses its binding.
-    const aisdk = anthropic("claude-fable-5-1")
-    expect(CacheModel.checksThinking({ ...aisdk, route: { ...aisdk.route, protocol: "ai-sdk" } } as typeof aisdk)).toBe(
-      false,
-    )
+    expect(
+      CacheModel.checksThinking(
+        languageModel({
+          id: "gpt-5.5",
+          provider: "openai",
+          api: Responses.with({ baseURL: "https://api.openai.test/v1" }),
+        }),
+      ),
+    ).toBe(false)
+    // A Claude model behind another API builds its own bodies: nothing chooses its binding.
+    expect(
+      CacheModel.checksThinking(
+        languageModel({
+          id: "claude-fable-5-1",
+          provider: "gateway",
+          api: ChatCompletions.with({ baseURL: "https://gateway.test/v1" }),
+        }),
+      ),
+    ).toBe(false)
   })
 })
 
+/** A WebSocket pool whose every exchange runs on EXECUTOR, tapped by WIRE as a Session call's context is. */
+const tappedSocket = (wire: CacheWire.Wire, executor: WebSocketChannelExecutor) => {
+  const pool: WebSocket.Pool = {
+    close: () => Effect.void,
+    closeAll: Effect.void,
+    [WebSocketPool.executorKey]: () => executor,
+  }
+  const source = Context.get(wire.context(Context.make(WebSocket.Service, pool)), WebSocket.Service)
+  return WebSocketPool.executor(source, { session: "ses_wire" })
+}
+
 describe("CacheWire", () => {
   const llmRequest = ai.request({
-    model: AnthropicMessages.route
-      .with({ endpoint: { baseURL: "https://api.anthropic.test/v1" }, auth: Auth.header("x-api-key", "key-a") })
-      .model({ id: "claude-opus-5-5" }),
+    model: languageModel({
+      id: "claude-opus-5-5",
+      provider: "anthropic",
+      api: Messages.with({ baseURL: "https://api.anthropic.test/v1" }),
+    }),
     prompt: "hello",
     cache: "none",
   })
@@ -1562,9 +1590,11 @@ describe("CacheWire", () => {
 
   test("a WebSocket dry run captures the HTTP-equivalent request and never opens the socket", async () => {
     const responses = ai.request({
-      model: OpenAIResponses.route
-        .with({ endpoint: { baseURL: "https://api.openai.test/v1" }, auth: Auth.bearer("secret") })
-        .model({ id: "gpt-5.5" }),
+      model: languageModel({
+        id: "gpt-5.5",
+        provider: "openai",
+        api: Responses.with({ baseURL: "https://api.openai.test/v1" }),
+      }),
       prompt: "hello",
       cache: "none",
     })
@@ -1572,9 +1602,9 @@ describe("CacheWire", () => {
     const executor = { execute: () => Effect.sync(() => void executed++).pipe(Effect.andThen(Effect.die("opened"))) }
     const dry = CacheWire.make({ request: responses, mode: { type: "dryrun" } })
     const exit = await Effect.runPromise(
-      Effect.scoped(
-        dry.options({ webSocket: executor as never }).webSocket!.execute({ connect: { url: "wss://x" } } as never),
-      ).pipe(Effect.exit),
+      Effect.scoped(tappedSocket(dry, executor as never).execute({ connect: { url: "wss://x" } } as never)).pipe(
+        Effect.exit,
+      ),
     )
     expect(Exit.isFailure(exit)).toBe(true)
     expect(executed).toBe(0)
@@ -1591,9 +1621,7 @@ describe("CacheWire", () => {
     const passthrough = {
       execute: () => Effect.sync(() => void executed++).pipe(Effect.as({ frames: undefined, complete: Effect.void })),
     }
-    await Effect.runPromise(
-      Effect.scoped(send.options({ webSocket: passthrough as never }).webSocket!.execute({} as never)),
-    )
+    await Effect.runPromise(Effect.scoped(tappedSocket(send, passthrough as never).execute({} as never)))
     expect(executed).toBe(1)
     expect(recorded.map((request) => request.url)).toEqual(["https://api.openai.test/v1/responses"])
   })

@@ -7,6 +7,7 @@ import { ConfigModel } from "./model.js"
 import { ConfigProvider } from "./provider.js"
 
 export const Color = Schema.String.check(Schema.isPattern(/^#[0-9a-fA-F]{6}$/u))
+export const Mode = Schema.Literals(["subagent", "primary", "all"])
 
 export class Info extends Schema.Class<Info>("Config.Agent")({
   model: ConfigModel.Selection.pipe(optional),
@@ -14,7 +15,7 @@ export class Info extends Schema.Class<Info>("Config.Agent")({
   environment: Schema.Record(Schema.String, Schema.String).pipe(optional),
   system: Schema.String.pipe(optional),
   description: Schema.String.pipe(optional),
-  mode: Schema.Literals(["subagent", "primary", "all"]).pipe(optional),
+  mode: Mode.pipe(optional),
   hidden: Schema.Boolean.pipe(optional),
   // An unsupported color, such as a V1 theme name, should not drop the whole agent.
   color: Color.pipe(

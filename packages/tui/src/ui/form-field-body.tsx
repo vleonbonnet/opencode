@@ -1,6 +1,6 @@
 import { createEffect, createSignal, on, Show } from "solid-js"
 import type { BoxRenderable, RGBA, ScrollBoxRenderable } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/terminal-dimensions"
 import { useConfig } from "../config"
 import { Keymap } from "../context/keymap"
 import { useTheme, useThemes } from "../context/theme"

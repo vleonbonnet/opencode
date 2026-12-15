@@ -1,7 +1,8 @@
 export * as CodeModeStop from "./stop.js"
 
-import { Cause, Context, Effect, Option } from "effect"
+import { Cause, Context, Effect, Option, Ref } from "effect"
 import { Permission } from "../permission.js"
+import { ToolUserStop } from "../tool/user-stop.js"
 
 /**
  * How a Code Mode run takes a plain rejection of a permission request that a host function asks, such as `fetch`, or
@@ -27,3 +28,13 @@ export const handOn = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       )
     }),
   )
+
+/** Records STOP in STOPPED, a run's first user stop, and interrupts the program, whose JavaScript cannot catch it. */
+export const record = (stopped: Ref.Ref<ToolUserStop.Error | undefined>, stop: ToolUserStop.Error) =>
+  Ref.update(stopped, (current) => current ?? stop).pipe(Effect.andThen(Effect.interrupt))
+
+/** EFFECT, a nested call of a run, recording in STOPPED a user's stop it ends with. */
+export const recordIn =
+  (stopped: Ref.Ref<ToolUserStop.Error | undefined>) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(Effect.catchCauseFilter(ToolUserStop.fromCause, (stop) => record(stopped, stop)))

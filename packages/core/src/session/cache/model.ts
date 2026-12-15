@@ -21,7 +21,7 @@ export * as CacheModel from "./model.js"
 // formats (OpenAI-compatible chat, Responses) cache every prefix of a processed request.
 
 import type { LanguageModel } from "@opencode/ai/effect"
-import { AnthropicMessages } from "@opencode/ai/protocols"
+import { AnthropicMessages, protocolOf } from "@opencode/ai/fork"
 import { Hash } from "@opencode/util/hash"
 import type { Captured } from "./wire.js"
 
@@ -653,7 +653,7 @@ export function analyze(request: Captured): Analyzed {
  * without the binding) the protocol default stays and nothing is checked.
  */
 export const checksThinking = (model: LanguageModel) =>
-  model.route.protocol === AnthropicMessages.protocol.id && AnthropicMessages.bindsThinking(model)
+  protocolOf(model) === AnthropicMessages.protocol.id && AnthropicMessages.bindsThinking(model)
 
 /**
  * True for Claude model IDs (including gateway namespaces and Vertex suffixes). Anthropic blocks requests that replay

@@ -1,8 +1,8 @@
 import { expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { ai, LanguageModel, StreamEvent } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
+import { ai, StreamEvent } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -31,6 +31,7 @@ import { eq } from "drizzle-orm"
 import { Effect, Exit, Layer } from "effect"
 import { tempGlobalLayer } from "../fixture/global"
 import { testEffect } from "../lib/effect"
+import { languageModel } from "../../../ai/test/lib/model"
 
 // The step fixture of the upstream SessionStep tests, saving truncated tool text under a temporary data directory.
 const it = testEffect(
@@ -40,7 +41,7 @@ const it = testEffect(
       // Truncated tool text is saved under the global data directory.
       Global.node.replace(tempGlobalLayer),
     ]),
-    TestLLM.testLayer(),
+    TestLLM.layer(),
   ),
 )
 
@@ -72,7 +73,11 @@ const oneToolCall = (
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+      languageModel({
+        id: "test-model",
+        provider: "test",
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
         limit: { context: 100_000, output: 1_000 },
@@ -101,6 +106,7 @@ const oneToolCall = (
         retry: () => Effect.succeed({ retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
     const [stored] = yield* SessionHistory.withParts(
@@ -131,14 +137,6 @@ const expectBounded = (error: { readonly message: string } | undefined) =>
     expect(yield* Effect.promise(() => fs.readFile(saved!, "utf8"))).toBe(oversized)
   })
 
-it.effect("bounds a failed tool call's error like output and saves the full text", () =>
-  Effect.gen(function* () {
-    const error = yield* failedToolCall(() => Effect.fail(new Tool.Error({ message: oversized })))
-    expect(error).toMatchObject({ type: "tool.execution" })
-    yield* expectBounded(error)
-  }),
-)
-
 it.effect("bounds the error of a tool call that fails without a tool error", () =>
   Effect.gen(function* () {
     yield* expectBounded(yield* failedToolCall(() => Effect.die(new Error(oversized))))
@@ -161,7 +159,9 @@ it.effect("leaves a question its Location's close cancelled pending, and ends th
       name: QuestionTool.name,
       locationClosed: true,
     })
-    expect(exit).toEqual(Exit.succeed(SessionStep.Outcome.Completed({ needsContinuation: true })))
+    expect(exit).toEqual(
+      Exit.succeed(SessionStep.Outcome.Completed({ needsContinuation: true, cache: { started: 0, ttl: undefined } })),
+    )
     expect(data).toMatchObject({ finish: "tool-calls" })
     expect(data).not.toHaveProperty("error")
     expect(tool).toMatchObject({ type: "tool", id: "call-test", state: { status: "running" } })

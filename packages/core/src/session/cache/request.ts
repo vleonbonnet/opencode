@@ -4,10 +4,16 @@ export * as CacheRequest from "./request.js"
 // and the summarized display of Claude's adaptive thinking.
 
 import type { CachePolicyObject, LanguageModel, LLMRequest, ToolDefinition } from "@opencode/ai/effect"
-import { AnthropicMessages, BedrockConverse } from "@opencode/ai/protocols"
-import { BedrockCache } from "@opencode/ai/protocols/utils/bedrock-cache"
-import { claudeVersion } from "@opencode/ai/protocols/utils/claude-model"
-import { mergeJsonRecords, mergeProviderOptions, mergeTransport } from "@opencode/ai/route"
+import {
+  AnthropicMessages,
+  BedrockCache,
+  BedrockConverse,
+  claudeVersion,
+  mergeJsonRecords,
+  mergeNativeOptions,
+  mergeTransport,
+  protocolOf,
+} from "@opencode/ai/fork"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import type { Model } from "../../model.js"
 import type { SessionSchema } from "../schema.js"
@@ -20,8 +26,10 @@ import { CacheWire } from "./wire.js"
 const ONE_HOUR_CACHE: CachePolicyObject = { tools: true, system: true, messages: { tail: 1 }, ttl: "1h" }
 
 // Vercel's gateway wraps the Anthropic Messages protocol under its own protocol ID.
-const speaksAnthropicMessages = (model: LanguageModel) =>
-  model.route.protocol === AnthropicMessages.protocol.id || model.route.id === "vercel-ai-gateway-messages"
+const speaksAnthropicMessages = (model: LanguageModel) => {
+  const protocol = protocolOf(model)
+  return protocol === AnthropicMessages.protocol.id || protocol === "vercel-ai-gateway-messages"
+}
 
 // Bedrock caches some older Claude releases for five minutes only, and the oldest not at all.
 const takesOneHour = (model: LanguageModel) => {
@@ -68,7 +76,7 @@ const thinksByDefault = (model: LanguageModel) => (claudeVersion(model.id)?.majo
 
 const withOptions = (request: LLMRequest, thinking: Record<string, unknown>) => ({
   ...request,
-  providerOptions: mergeProviderOptions(request.providerOptions, { thinking }),
+  native: mergeNativeOptions(request.native, { thinking }),
 })
 
 const withBody = (request: LLMRequest, body: Record<string, unknown>) => ({
@@ -86,9 +94,10 @@ const withBody = (request: LLMRequest, body: Record<string, unknown>) => ({
 export const summarizedThinking = (request: LLMRequest): LLMRequest => {
   const model = request.model
   if (!/claude/i.test(model.id)) return request
-  const options = mergeProviderOptions(model.options?.providerOptions, request.providerOptions)
+  const options = mergeNativeOptions(model.options?.native, request.native)
   const body = mergeTransport(model.options, request).http?.body
-  if (model.route.protocol === AnthropicMessages.protocol.id) {
+  const protocol = protocolOf(model)
+  if (protocol === AnthropicMessages.protocol.id) {
     // The body overlays the thinking the options lower to, field by field.
     const overlaid = record(body?.thinking)
     const thinking = mergeJsonRecords(record(options?.thinking), overlaid)
@@ -97,7 +106,7 @@ export const summarizedThinking = (request: LLMRequest): LLMRequest => {
     if (thinking.type !== "adaptive" || thinking.display !== undefined) return request
     return overlaid?.type === undefined ? withOptions(request, SUMMARIZED) : withBody(request, { thinking: SUMMARIZED })
   }
-  if (model.route.protocol === BedrockConverse.protocol.id) {
+  if (protocol === BedrockConverse.protocol.id) {
     // Converse options spell only a manual budget; adaptive thinking reaches it through the body.
     const overlaid = record(record(body?.additionalModelRequestFields)?.thinking)
     const type = overlaid?.type ?? (options?.thinking === undefined ? undefined : "enabled")

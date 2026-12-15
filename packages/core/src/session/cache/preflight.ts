@@ -25,7 +25,7 @@ import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionPrompt } from "../prompt.js"
-import { MAX_STEPS_PROMPT } from "../runner/max-steps.js"
+import { MAX_STEPS_PROMPT } from "../runner/llm.js"
 import { SessionRunnerModel } from "../runner/model.js"
 import type { SessionSchema } from "../schema.js"
 import { CacheGate } from "./gate.js"
@@ -141,9 +141,7 @@ const predict = Effect.fn("SessionPreflight.predict")(function* (input: {
   const ref = { id: resolvedModel.ref.id, providerID: resolvedModel.ref.providerID }
 
   // History as the runner loads it, plus the instruction update the next Step would admit first.
-  const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, resolvedModel.ref).pipe(
-    Effect.result,
-  )
+  const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, resolvedModel).pipe(Effect.result)
   if (history._tag === "Failure")
     return yield* unknown(
       history.failure instanceof Instructions.InitializationBlocked
@@ -261,6 +259,7 @@ const predict = Effect.fn("SessionPreflight.predict")(function* (input: {
         initial: loaded.initial,
         messages: loaded.messages,
         dropped: markers,
+        attachmentPaths: loaded.attachmentPaths,
       })
       const prepared = yield* context.request.primary({
         session: loaded.session,

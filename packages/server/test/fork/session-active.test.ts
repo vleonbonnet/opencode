@@ -10,13 +10,14 @@ import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Fiber, Layer, Option, Stream } from "effect"
-import { AI, LanguageModel } from "../../../ai/src/effect"
+import { AI } from "../../../ai/src/effect"
 import { OpenAIChat } from "../../../ai/src/protocols/openai-chat"
 import { TestAI, TestLLM } from "../../../ai/src/testing"
 import { tempGlobalLayer } from "../../../core/test/fixture/global"
 import { tmpdirScoped } from "../../../core/test/fixture/tmpdir"
 import { it } from "../../../core/test/lib/effect"
 import { ServerFetch } from "../../src/fetch"
+import { languageModel } from "../../../ai/test/lib/model"
 
 const questions = [{ question: "Which file?", header: "File", options: [{ label: "a.ts", description: "The first" }] }]
 
@@ -25,9 +26,13 @@ it.live(
   () =>
     Effect.gen(function* () {
       const directory = (yield* tmpdirScoped("opencode-question-wait-")).path
-      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.layer()))
       const model = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "question-model", provider: "test", route: OpenAIChat.route }),
+        languageModel({
+          id: "question-model",
+          provider: "test",
+          api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        }),
         {
           capabilities: { tools: true, input: ["text"], output: ["text"] },
           cost: [],

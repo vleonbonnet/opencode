@@ -4,6 +4,10 @@ import { ai } from "../../src/effect.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
+import { languageModel } from "../lib/model.js"
+
+const api = AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1", metadataKey: "anthropic" })
+const anthropic = (id: string) => languageModel({ id, provider: "anthropic", api })
 
 for (const [id, enabled] of [
   ["claude-fable-5-1", true],
@@ -21,7 +25,7 @@ for (const [id, enabled] of [
 ] as const) {
   it.effect(`bindsThinking agrees with the thinking-binding default for ${id}`, () =>
     Effect.gen(function* () {
-      const request = ai.request({ model: AnthropicMessages.route.model({ id }), prompt: "Hello" })
+      const request = ai.request({ model: anthropic(id), prompt: "Hello" })
       const compiled = yield* compileRequest(request)
       expect(AnthropicMessages.bindsThinking(request.model)).toBe(enabled)
       expect(compiled.body.thinking !== undefined).toBe(enabled)
@@ -34,10 +38,10 @@ it.effect("follows the request-level prefix mismatch behavior unless provider op
     const compile = (thinkingPrefixMismatch?: "error" | "drop_block", thinking?: unknown) =>
       compileRequest(
         ai.request({
-          model: AnthropicMessages.route.model({ id: "claude-fable-5-1" }),
+          model: anthropic("claude-fable-5-1"),
           prompt: "Hello",
           thinkingPrefixMismatch,
-          ...(thinking === undefined ? {} : { providerOptions: { thinking } }),
+          ...(thinking === undefined ? {} : { native: { thinking } }),
         }),
       ).pipe(Effect.map((compiled) => compiled.body.thinking))
     expect(yield* compile("error")).toEqual({ type: "adaptive", block_binding: { prefix_mismatch_behavior: "error" } })
@@ -56,7 +60,7 @@ it.effect("follows the request-level prefix mismatch behavior unless provider op
     // Models without thinking binding never carry it.
     const unbound = yield* compileRequest(
       ai.request({
-        model: AnthropicMessages.route.model({ id: "claude-opus-4-8" }),
+        model: anthropic("claude-opus-4-8"),
         prompt: "Hello",
         thinkingPrefixMismatch: "error",
       }),

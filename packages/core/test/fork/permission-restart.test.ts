@@ -6,10 +6,10 @@
 // ends the program as a nested call's does, uncaught.
 import { describe, expect } from "bun:test"
 import path from "path"
-import { Context, Effect, Exit, Layer, Schema, Scope } from "effect"
+import { Context, Effect, Exit, Layer, Schedule, Schema, Scope } from "effect"
 import type { ChildProcess } from "effect/process"
-import { AI, LanguageModel, StreamEvent } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { AI, StreamEvent } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -43,6 +43,7 @@ import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { languageModel } from "../../../ai/test/lib/model"
 
 const it = testEffect(tempGlobalLayer)
 
@@ -51,11 +52,18 @@ const model = SessionRunnerModel.node.replace(
     select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
     resolve: () =>
       Effect.succeed(
-        SessionRunnerModel.resolved(LanguageModel.make({ id: "restart", provider: "test", route: OpenAIChat.route }), {
-          capabilities: { tools: true, input: ["text"], output: ["text"] },
-          cost: [],
-          limit: { context: 200_000, output: 32_000 },
-        }),
+        SessionRunnerModel.resolved(
+          languageModel({
+            id: "restart",
+            provider: "test",
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
+          {
+            capabilities: { tools: true, input: ["text"], output: ["text"] },
+            cost: [],
+            limit: { context: 200_000, output: 32_000 },
+          },
+        ),
       ),
   }),
 )
@@ -81,7 +89,7 @@ const makeWorld = (flags?: string) =>
       repos: path.join(data, "repos"),
     })
     const database = yield* Layer.build(Database.layer())
-    const llm = yield* Layer.build(TestLLM.testLayer({ fallback: TestLLM.text("Done", "done") }))
+    const llm = yield* Layer.build(TestLLM.layer({ fallback: TestLLM.text("Done", "done") }))
     const project = (yield* tmpdirScoped()).path
     const spawns: ChildProcess.Command[] = []
     const location = { directory: AbsolutePath.make(project) }
@@ -483,9 +491,15 @@ describe("a permission request OpenCode's restart cut before the user answered",
         // The resumed child read that nobody answered; its parent got the child's report.
         const childRequests = (yield* result.llm.requests()).map(text).filter((item) => !item.includes("run it"))
         expect(childRequests.at(-1)).toContain(SessionPendingInteraction.UNANSWERED_PERMISSION)
-        expect(yield* result.two.sessions.context(result.session.id)).toContainEqual(
-          expect.objectContaining({ type: "synthetic", text: expect.stringContaining("Child done") }),
+        // The report reaches the parent once the child's job sees it idle.
+        const reported = yield* result.two.sessions.context(result.session.id).pipe(
+          Effect.filterOrFail((messages) =>
+            messages.some((message) => message.type === "synthetic" && message.text.includes("Child done")),
+          ),
+          Effect.retry({ times: 100, schedule: Schedule.spaced("50 millis") }),
+          Effect.option,
         )
+        expect(reported._tag).toBe("Some")
       }),
     30_000,
   )

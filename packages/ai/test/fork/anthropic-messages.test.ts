@@ -1,17 +1,20 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint } from "../../src/effect.js"
-import { Auth } from "../../src/route.js"
+import { ai, CacheHint, Secret } from "../../src/effect.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { generateResponse } from "../lib/response.js"
 import { sseEvents } from "../lib/sse.js"
+import { languageModel } from "../lib/model.js"
 
 // The model and request of the upstream Anthropic Messages route tests.
-const model = AnthropicMessages.route
-  .with({ endpoint: { baseURL: "https://api.anthropic.test/v1/" }, auth: Auth.header("x-api-key", "test") })
-  .model({ id: "claude-sonnet-4-5" })
+const model = languageModel({
+  id: "claude-sonnet-4-5",
+  provider: "anthropic",
+  api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.test/v1/" }),
+  auth: { type: "key", key: Secret.make("test") },
+})
 
 const request = ai.request({
   model,
@@ -43,7 +46,7 @@ describe("Anthropic Messages route", () => {
       expect(finishes.length).toBeGreaterThan(0)
       for (const finish of finishes)
         expect(finish).toMatchObject({
-          providerMetadata: { anthropic: { stopSequence: "\n\nHuman:", inputTransformations: transformations } },
+          native: { anthropic: { stopSequence: "\n\nHuman:", inputTransformations: transformations } },
         })
 
       // An empty list is a report that nothing changed, unlike a response without one.
@@ -62,12 +65,12 @@ describe("Anthropic Messages route", () => {
         )
       const reported = yield* finishOf({ input_transformations: [] })
       expect(reported?.type).toBe("finish")
-      expect(reported?.type === "finish" ? reported.providerMetadata : "missing").toEqual({
+      expect(reported?.type === "finish" ? reported.native : "missing").toEqual({
         anthropic: { inputTransformations: [] },
       })
       const silent = yield* finishOf({})
       expect(silent?.type).toBe("finish")
-      expect(silent?.type === "finish" ? silent.providerMetadata : "missing").toBeUndefined()
+      expect(silent?.type === "finish" ? silent.native : "missing").toBeUndefined()
     }),
   )
 })

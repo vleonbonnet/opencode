@@ -178,7 +178,7 @@ describe("ModelLast.select", () => {
     }),
   )
 
-  it.effect("runs the model picked last in the project, with its own variant and speed, ahead of any other pick", () =>
+  it.effect("runs the model picked last in the project, with its own variant, ahead of any other pick", () =>
     Effect.sync(() => {
       const opus = info(copilot, "claude-opus-5.5", { variants: ["high", "xhigh"] })
       const base = info("openai", "gpt-5.5", { variants: ["low", "high"] })
@@ -190,12 +190,11 @@ describe("ModelLast.select", () => {
       const saved = preference({
         recent: [ref(copilot, "claude-opus-5.5"), ref("openai", "gpt-5.5")],
         variant: { "github-copilot/claude-opus-5.5": "xhigh", "openai/gpt-5.5": "high" },
-        speed: { "openai/gpt-5.5": "fast" },
       })
       expect(
         ModelLast.select(value, saved, text, { providerID: "openai", modelID: "gpt-5.5", variant: "low" }),
       ).toEqual({ chosen: true, model: base, variant: Model.VariantID.make("low") })
-      // The project's default variant and standard speed stay its own, whatever was saved for the model elsewhere.
+      // The project's default variant stays its own, whatever was saved for the model elsewhere.
       expect(ModelLast.select(value, saved, text, { providerID: "openai", modelID: "gpt-5.5" })).toEqual({
         chosen: true,
         model: base,
@@ -239,26 +238,6 @@ describe("ModelLast.select", () => {
         variant: undefined,
       })
       expect(ModelLast.select(snapshot([opus]), saved, text, pick)).toEqual({ chosen: true })
-    }),
-  )
-
-  it.effect("runs the model at the speed saved for it, with the variant saved for its standard speed", () =>
-    Effect.sync(() => {
-      const base = info("openai", "gpt-5.5", { variants: ["high"] })
-      const fast = {
-        ...info("openai", "gpt-5.5-fast", { variants: ["high"] }),
-        experimental: { speed: { base: base.id, id: "fast", faster: true } },
-      }
-      const selection = ModelLast.select(
-        snapshot([base, fast]),
-        preference({
-          recent: [ref("openai", "gpt-5.5")],
-          speed: { "openai/gpt-5.5": "fast" },
-          variant: { "openai/gpt-5.5": "high" },
-        }),
-        text,
-      )
-      expect(selection).toEqual({ chosen: true, model: fast, variant: Model.VariantID.make("high") })
     }),
   )
 })
@@ -334,7 +313,6 @@ describe("ModelLast", () => {
           recent: [ref(prodsec, "claude-opus-5-5"), ref(fireworks, "inkling-2-mini")],
           favorite: [],
           variant: { "prodsec-gateway/claude-opus-5-5": "default", "fireworks-ai/inkling-2-mini": "default" },
-          speed: {},
         })
         expect((yield* Fiber.join(events)).length).toBe(3)
 
@@ -350,7 +328,7 @@ describe("ModelLast", () => {
     ),
   )
 
-  it.effect("records a speed of a model as that model at that speed", () =>
+  it.effect("records a model that is another model at another speed as the model picked", () =>
     withState((state) =>
       Effect.gen(function* () {
         const providers = yield* Provider.Service
@@ -363,14 +341,13 @@ describe("ModelLast", () => {
           }),
         )
         yield* pick("openai", "gpt-5.5-fast", "high")
+        // As the TUI records a pick since upstream dropped its speed selector: under the model picked.
         expect(yield* Effect.promise(() => Bun.file(path.join(state, "model.json")).json())).toEqual({
-          recent: [ref("openai", "gpt-5.5")],
+          recent: [ref("openai", "gpt-5.5-fast")],
           favorite: [],
-          variant: { "openai/gpt-5.5": "high" },
-          speed: { "openai/gpt-5.5": "fast" },
+          variant: { "openai/gpt-5.5-fast": "high" },
         })
         expect(yield* last.select()).toMatchObject({ model: { id: "gpt-5.5-fast" }, variant: "high" })
-        // Picking the model itself runs it at its standard speed again.
         yield* pick("openai", "gpt-5.5")
         expect(yield* last.select()).toMatchObject({ model: { id: "gpt-5.5" } })
       }),

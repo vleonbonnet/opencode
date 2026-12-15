@@ -1,23 +1,29 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { ai, Message, ToolCallPart, ToolDefinition, type LLMRequest } from "@opencode/ai/effect"
-import { AnthropicMessages, OpenAIChat } from "@opencode/ai/protocols"
-import { Auth, compileHttpRequest } from "@opencode/ai/route"
+import { ChatCompletions, Messages } from "@opencode/ai/apis"
+import { compileHttpRequest } from "@opencode/ai/fork"
 import { CacheLedger } from "@opencode/core/session/cache/ledger"
 import { CacheModel } from "@opencode/core/session/cache/model"
 import { CacheTools } from "@opencode/core/session/cache/tools"
 import { Effect, Schema } from "effect"
+import { languageModel } from "../../../ai/test/lib/model"
 
 const ALL = ["add", "remove", "replace"] as const
-const anthropic = AnthropicMessages.route.with({
-  endpoint: { baseURL: "https://api.anthropic.test/v1" },
-  auth: Auth.header("x-api-key", "test"),
+const anthropic = Messages.with({ baseURL: "https://api.anthropic.test/v1" })
+const inline = languageModel({
+  id: "claude-opus-5-5",
+  provider: "anthropic",
+  api: anthropic,
+  capabilities: { tools: { updates: ALL } },
 })
-const inline = anthropic.model({ id: "claude-opus-5-5", capabilities: { tools: { updates: ALL } } })
-const folding = anthropic.model({ id: "claude-opus-5-5" })
-const chat = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-chat", capabilities: { tools: { updates: ALL } } })
+const folding = languageModel({ id: "claude-opus-5-5", provider: "anthropic", api: anthropic })
+const chat = languageModel({
+  id: "gpt-chat",
+  provider: "openai",
+  api: ChatCompletions.with({ baseURL: "https://api.openai.test/v1" }),
+  capabilities: { tools: { updates: ALL } },
+})
 
 const define = (name: string, description = `${name} tool`) =>
   ToolDefinition.make({ name, description, inputSchema: { type: "object", properties: { q: { type: "string" } } } })
@@ -168,7 +174,12 @@ describe("CacheTools.plan", () => {
     const current = request({ tools: [read, questionV2], messages: [user("msg_compaction"), user("msg_u9")] })
     const compacted = plan({ declared: declared([read, question]), request: current })
     expect(compacted.request).toBe(current)
-    expect(compacted.declarations).toEqual({ base: "msg_compaction", leading: [read, questionV2], changes: [], time: 1 })
+    expect(compacted.declarations).toEqual({
+      base: "msg_compaction",
+      leading: [read, questionV2],
+      changes: [],
+      time: 1,
+    })
 
     // A change whose reply is gone while a later one stays: the history was rewritten in the middle.
     const middle = request({
@@ -210,7 +221,10 @@ describe("CacheTools.plan", () => {
       add: [define("question", `v${index}`)],
       remove: [],
     }))
-    const messages = [user("msg_u1"), ...changes.flatMap((change) => [assistant(change.before), user(`${change.before}_u`)])]
+    const messages = [
+      user("msg_u1"),
+      ...changes.flatMap((change) => [assistant(change.before), user(`${change.before}_u`)]),
+    ]
     const current = request({ tools: [read, questionV2], messages })
     const planned = plan({ declared: declared([read, question], changes), request: current })
     expect(planned.request).toBe(current)

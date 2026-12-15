@@ -72,9 +72,9 @@ export function createLastModel(input: {
       return first && { providerID: first.providerID, modelID: first.id }
     },
     /**
-     * What a new session starts on when MODEL is the server's answer itself, as `fallback` returned it: the model at
-     * the speed and with the variant the server runs it, which may be the project's pick rather than what model.json
-     * saved for the model. Undefined for any other model, even one with the same name.
+     * What a new session starts on when MODEL is the server's answer itself, as `fallback` returned it: the model with
+     * the variant the server runs it, which may be the project's pick rather than what model.json saved for the model.
+     * Undefined for any other model, even one with the same name.
      */
     selection(model: ModelPreferenceModel) {
       const value = current()?.model

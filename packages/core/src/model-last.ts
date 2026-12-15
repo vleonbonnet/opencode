@@ -11,15 +11,17 @@ export * as ModelLast from "./model-last.js"
 //    `anthropic/claude-opus-5-5` on another;
 // 4. else none when step 1 or 2 named a model, so that the turn fails visibly instead of running whatever was released
 //    last, or a model picked for another project;
-// 5. only when no model was ever named, the newest available model, as upstream picks it.
+// 5. only when no model was ever named, upstream's own default (#68099): the model of the most recently updated
+//    top-level session, else the newest available model.
 //
-// A project's pick runs at the speed and with the variant picked with it. Any other answer runs at the speed and with
-// the variant saved for it, as the TUI applies them to a model it starts a session on; a stand-in for another
-// provider's model takes that model's variant when none is saved for itself. A project is what Project resolves a
+// A project's pick runs with the variant picked with it. Any other answer runs with the variant saved for it, as the TUI
+// applies it to a model it starts a session on; a stand-in for another provider's model takes that model's variant
+// when none is saved for itself. A project is what Project resolves a
 // Location to, so that the worktrees and clones of one repository share their pick.
 //
-// Upstream's own default (#68099) follows the most recently updated session instead. Proposed upstream in
-// https://github.com/anomalyco/opencode/issues/68794; drop this once upstream ships it.
+// Upstream's own default (#68099) follows the most recently updated session across all projects, so Model.default
+// falls back to it only for step 5. Proposed upstream in https://github.com/anomalyco/opencode/issues/68794; drop this
+// once upstream ships it.
 
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -127,7 +129,7 @@ export const layer = Layer.effect(
       const selected = current.selection.model
       if (selected && modelPreferenceKey(key(selected)) === named) return current.selection.variant
       if (current.pick && modelPreferenceKey(current.pick) === named) return pickedVariant(model, current.pick)
-      return savedVariant(current.value, current.preference, model)
+      return savedVariant(current.preference, model)
     }
     return Service.of({
       bind: (read, text) => {
@@ -162,17 +164,13 @@ export const layer = Layer.effect(
             modelID: ref.id,
             variant: Model.VariantID.make(variant),
           })
-        // The TUI saves a model's variant and speed under the model at its standard speed, which `recent` then names.
-        const standard = standardSpeed(value, model)
         // The project's pick first: a client that hears of model.json's change asks again at once.
         yield* store.saveProjectPick(location.project.id, location.project.canonical, {
           ...key(model),
           ...(variant === undefined ? {} : { variant }),
         })
-        yield* store.saveVariant(key(standard), variant)
-        if (standard !== model || speeds(value, standard).length > 0)
-          yield* store.saveSpeed(key(standard), model.experimental?.speed?.id)
-        yield* store.addRecent(key(standard))
+        yield* store.saveVariant(key(model), variant)
+        yield* store.addRecent(key(model))
         // A global event: clients refresh every Location they show, as each one's default may move.
         yield* bus.publish(Model.Event.Updated, {}, { global: true })
       }),
@@ -209,8 +207,7 @@ export function select(
   const model = entry?.model ?? (chosen ? undefined : snapshot.available.find(text))
   if (!model) return { chosen }
   if (pick && entry?.named === pick) return { chosen, model, variant: pickedVariant(model, pick) }
-  const target = savedSpeed(snapshot, preference, model)
-  return { chosen, model: target, variant: savedVariant(snapshot, preference, target, entry?.named) }
+  return { chosen, model, variant: savedVariant(preference, model, entry?.named) }
 }
 
 /** Whether two model IDs name the same model: case, a `vendor/` prefix, and `.` against `-` aside. */
@@ -242,36 +239,9 @@ function find(snapshot: Snapshot, ref: ModelPreferenceModel) {
   return model?.enabled ? model : undefined
 }
 
-// A model's speeds are other models ("gpt-5.5-fast") whose `experimental.speed.base` names it.
-function speeds(snapshot: Snapshot, model: Model.Info) {
-  return Array.from(snapshot.byProvider.get(model.providerID)?.values() ?? []).filter(
-    (item) => item.enabled && item.experimental?.speed?.base === model.id,
-  )
-}
-
-function standardSpeed(snapshot: Snapshot, model: Model.Info) {
-  const base = model.experimental?.speed?.base
-  const standard = base && snapshot.byProvider.get(model.providerID)?.get(base)
-  return standard?.enabled ? standard : model
-}
-
-function savedSpeed(snapshot: Snapshot, preference: ModelPreference, model: Model.Info) {
-  const speed = preference.speed[modelPreferenceKey(key(model))]
-  if (speed === undefined) return model
-  return speeds(snapshot, model).find((item) => item.experimental?.speed?.id === speed) ?? model
-}
-
-// The TUI's order: the model at its standard speed, the model, its other speeds; then the model it stands in for.
-function savedVariant(
-  snapshot: Snapshot,
-  preference: ModelPreference,
-  model: Model.Info,
-  named?: ModelPreferenceModel,
-) {
-  const standard = standardSpeed(snapshot, model)
-  const saved = [standard, model, ...speeds(snapshot, standard)]
-    .map(key)
-    .concat(named ? [named] : [])
+// The variant the TUI saved for the model, else for the model it stands in for.
+function savedVariant(preference: ModelPreference, model: Model.Info, named?: ModelPreferenceModel) {
+  const saved = [key(model), ...(named ? [named] : [])]
     .map((item) => preference.variant[modelPreferenceKey(item)])
     .find((value) => value !== undefined)
   const variant = normalizeModelVariant(saved)

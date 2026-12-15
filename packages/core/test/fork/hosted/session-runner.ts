@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
-import { LanguageModel, StreamEvent, type LLMRequest, ToolFailure } from "@opencode/ai/effect"
-import { AnthropicMessages } from "@opencode/ai/protocols"
-import { compileHttpRequest } from "@opencode/ai/route"
+import { StreamEvent, type LanguageModel, type LLMRequest, ToolFailure } from "@opencode/ai/effect"
+import { Messages } from "@opencode/ai/apis"
+import { compileHttpRequest } from "@opencode/ai/fork"
 import { TestLLM } from "@opencode/ai/testing"
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Schema, type Scope, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
@@ -27,6 +27,7 @@ import { Expected } from "../../lib/session-message"
 import { permissionLayer } from "../../lib/permission"
 import { registerToolPlugin } from "../../lib/tool"
 import { host } from "../../plugin/host"
+import { languageModel } from "../../../../ai/test/lib/model"
 
 // The upstream layers provide what these effects need. Their service types are local to the upstream file, so the
 // hand-off leaves the requirements unchecked, and a missing service fails the test when it runs.
@@ -71,9 +72,11 @@ export interface Harness {
   ) => Effect.Effect<unknown, unknown, unknown>
   readonly sessionID: Session.ID
   readonly systemTexts: (request: LLMRequest) => ReadonlyArray<string>
+  /** Stores a Session, a child of PARENTID when given, as the upstream tests do. */
+  readonly insertSession: (id: Session.ID, parentID?: Session.ID) => Effect.Effect<void, never, Provided>
 }
 
-export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: Harness) =>
+export const forkTests = ({ scenario, transformTools, sessionID, systemTexts, insertSession }: Harness) =>
   describe("SessionRunnerLLM (fork)", () => {
     scenario("sends plan and build the same tools while each agent's rules decide its calls", function* (s) {
       const agents = yield* Agent.Service
@@ -562,7 +565,10 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
       const tools = yield* s.blockTools()
       yield* s.admit("Ask me while you echo")
       yield* s.llm.push(
-        TestLLM.toolCalls(questionCall, StreamEvent.toolCall({ id: "call-echo", name: "echo", input: { text: "slow" } })),
+        TestLLM.toolCalls(
+          questionCall,
+          StreamEvent.toolCall({ id: "call-echo", name: "echo", input: { text: "slow" } }),
+        ),
         TestLLM.text("Using a.ts", "text-after"),
       )
       const asked = yield* nextForm(s)
@@ -653,7 +659,9 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
       yield* s.llm.push(TestLLM.hangAfter())
       const parent = yield* s.resume.pipe(Effect.exit, Effect.forkChild)
       yield* s.llm.wait(1)
-      const child = yield* s.session.create({ parentID: sessionID, title: "Subagent" })
+      // Stored as a child, as Session.create would, without the folder it checks on disk.
+      const child = { id: Session.ID.make("ses_runner_waiting_child") }
+      yield* insertSession(child.id, sessionID)
       yield* s.session.prompt({ sessionID: child.id, text: "Ask me", resume: false })
       yield* s.llm.push(TestLLM.toolCalls(questionCall))
       const asked = yield* nextForm(s, child.id)
@@ -670,10 +678,10 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
     })
 
     // A Claude model on a route that takes tool changes in place, as `supportsToolUpdates` configures it.
-    const inline = LanguageModel.make({
+    const inline = languageModel({
       id: "claude-opus-5-5",
       provider: "fake",
-      route: AnthropicMessages.route,
+      api: Messages.with({ baseURL: "https://api.anthropic.test/v1" }),
       capabilities: { tools: { updates: ["add", "remove", "replace"] } },
     })
     const lookup = (description: string): ToolInfo => ({
@@ -758,7 +766,11 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts }: 
     })
 
     scenario("sends the current tools, as before, on a route that cannot change them in place", function* (s) {
-      s.currentModel = LanguageModel.make({ id: "claude-opus-5-5", provider: "fake", route: AnthropicMessages.route })
+      s.currentModel = languageModel({
+        id: "claude-opus-5-5",
+        provider: "fake",
+        api: Messages.with({ baseURL: "https://api.anthropic.test/v1" }),
+      })
       const registry = yield* Tool.Service
       yield* transformTools(registry, { lookup: lookup(V1) }, { codemode: false })
       yield* s.llm.push(TestLLM.text("One", "text-one"))

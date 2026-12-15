@@ -1,9 +1,8 @@
 // A Session stack whose model is a scripted Anthropic Messages (or OpenAI Chat) provider behind a fake HTTP client:
 // every request is recorded, nothing leaves the process, and replies (streams or errors) are queued by the test.
 
-import { AI, LanguageModel } from "@opencode/ai/effect"
-import { AnthropicMessages, OpenAIChat } from "@opencode/ai/protocols"
-import { Auth, RequestExecutor } from "@opencode/ai/route"
+import { AI, Secret, type LanguageModel } from "@opencode/ai/effect"
+import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Command } from "@opencode/core/command"
@@ -49,6 +48,7 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { promptLocationNode } from "../../fixture/prompt-location"
 import { permissionLayer } from "../../lib/permission"
 import { SessionPreflight } from "@opencode/core/session/cache/preflight"
+import { languageModel } from "../../../../ai/test/lib/model"
 
 export const BASE_URL = "https://api.anthropic.test/v1"
 export const MODEL_ID = "claude-fable-5-1"
@@ -199,34 +199,44 @@ export const makeProvider = () => {
 
 export type Provider = ReturnType<typeof makeProvider>
 
-const route = AnthropicMessages.route.with({
-  endpoint: { baseURL: BASE_URL },
-  auth: Auth.header("x-api-key", "test-key"),
-})
-const chatRoute = OpenAIChat.route.with({ endpoint: { baseURL: BASE_URL }, auth: Auth.bearer("chat-key") })
+const messages = Messages.with({ baseURL: BASE_URL })
+const anthropicModel = (input: Omit<Parameters<typeof languageModel>[0], "provider" | "api" | "auth">) =>
+  languageModel({
+    ...input,
+    provider: "anthropic",
+    api: messages,
+    auth: { type: "key", key: Secret.make("test-key") },
+  })
+const chatModel = (id: string) =>
+  languageModel({
+    id,
+    provider: "openai",
+    api: ChatCompletions.with({ baseURL: BASE_URL }),
+    auth: { type: "key", key: Secret.make("chat-key") },
+  })
 const resolvedModel = (model: LanguageModel, variant?: string, credential = "key:test-key") =>
   SessionRunnerModel.resolved(model, {
     capabilities: { tools: true, input: ["text"], output: ["text"] },
     cost: [],
     limit: { context: 200_000, output: 32_000 },
     ...(variant === undefined ? {} : { variant: Model.VariantID.make(variant) }),
-    // As the resolver names the stored key the route authenticates with.
+    // As the resolver names the stored key the model authenticates with.
     credential,
   })
 /** Models the test stack resolves: the session's default, another model on the same gateway, a variant of the
  * default whose thinking config differs (it keys only the messages region of the cache), and an OpenAI Chat model. */
 export const models = {
-  primary: resolvedModel(route.model({ id: MODEL_ID })),
-  chat: resolvedModel(chatRoute.model({ id: "gpt-chat" }), undefined, "key:chat-key"),
-  other: resolvedModel(route.model({ id: "claude-mythos-5-1" })),
-  bound: resolvedModel(route.model({ id: "reasoner-1", compatibility: { supportsThinkingBlockBinding: true } })),
+  primary: resolvedModel(anthropicModel({ id: MODEL_ID })),
+  chat: resolvedModel(chatModel("gpt-chat"), undefined, "key:chat-key"),
+  other: resolvedModel(anthropicModel({ id: "claude-mythos-5-1" })),
+  bound: resolvedModel(anthropicModel({ id: "reasoner-1", capabilities: { reasoning: { blockBinding: true } } })),
   deep: resolvedModel(
-    route.model({ id: MODEL_ID, options: { providerOptions: { thinking: { type: "enabled", budgetTokens: 4096 } } } }),
+    anthropicModel({ id: MODEL_ID, options: { native: { thinking: { type: "enabled", budgetTokens: 4096 } } } }),
     "deep",
   ),
-  // The default model on a route that takes tool changes in place, as `supportsToolUpdates` configures it.
+  // The default model on an API that takes tool changes in place, as `supportsToolUpdates` configures it.
   inline: resolvedModel(
-    route.model({ id: MODEL_ID, capabilities: { tools: { updates: ["add", "remove", "replace"] } } }),
+    anthropicModel({ id: MODEL_ID, capabilities: { tools: { updates: ["add", "remove", "replace"] } } }),
     "inline",
   ),
 }
@@ -273,8 +283,7 @@ const catalog = Layer.mock(Model.Service, {
 
 /** The Session stack over PROVIDER's HTTP client; on DATABASE, a file a later stack opens again, else in memory. */
 export const stack = (provider: Provider, options?: { readonly database?: string }) => {
-  const executor = RequestExecutor.layer.pipe(Layer.provide(provider.layer))
-  const client = AI.layer.pipe(Layer.provide(executor))
+  const client = AI.layer.pipe(Layer.provide(provider.layer))
   const permission = permissionLayer()
   const config = Config.testLayer()
   const replacements = [

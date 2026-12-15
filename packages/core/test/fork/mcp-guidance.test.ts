@@ -101,15 +101,11 @@ describe("ForkMcpGuidance catalog lines", () => {
   it.effect("describes each server in one line: configured, else its first sentence, else nothing", () =>
     Effect.gen(function* () {
       const tools = yield* snapshot
-      const text = (yield* readInitial(
-        CodeModeInstructions.make(
-          ForkCodeModeCatalog.adapt(tools.codeModeCatalog),
-          ForkCodeModeCatalog.signatureBudget,
-        ),
-      )).text
-      expect(text).toContain("- browser (1 tool, none shown) // browser drives Firefox.")
-      expect(text).toContain("- described (1 tool, none shown) // Look things up in the archive")
-      expect(text.endsWith("\n- plain (1 tool, none shown)")).toBe(true)
+      const text = (yield* readInitial(CodeModeInstructions.make(ForkCodeModeCatalog.adapt(tools.codeModeCatalog))))
+        .text
+      expect(text).toContain("\n- browser // browser drives Firefox.\n")
+      expect(text).toContain("\n- described // Look things up in the archive\n")
+      expect(text.endsWith("\n- plain")).toBe(true)
       expect(text).not.toContain("Act through the page")
     }).pipe(Effect.provide(layer)),
   )

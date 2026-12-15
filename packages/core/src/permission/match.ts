@@ -8,7 +8,7 @@ import { Wildcard } from "../util/wildcard.js"
 
 // Path matching is upstream's, in policy.ts; the shell policy bundle builds it from there.
 export { type EvaluateOptions, ignoresCase, pathActions } from "./policy.js"
-import { type EvaluateOptions, ignoresCase } from "./policy.js"
+import { type EvaluateOptions, ignoresCase, matchesAction } from "./policy.js"
 
 export function evaluate(action: string, resource: string, ...rulesets: Permission.Ruleset[]): Permission.Rule {
   return (
@@ -24,9 +24,7 @@ export function evaluate(action: string, resource: string, ...rulesets: Permissi
 // default.
 export function deciding(action: string, resource: string, rules: Permission.Ruleset, options?: EvaluateOptions) {
   const ignoreCase = ignoresCase(action, resource, options)
-  return rules.findLast(
-    (rule) => Wildcard.match(action, rule.action) && Wildcard.match(resource, rule.resource, ignoreCase),
-  )
+  return rules.findLast((rule) => matchesAction(rule, action) && Wildcard.match(resource, rule.resource, ignoreCase))
 }
 
 // The spellings of the resource at INDEX of a request: the resource, then its alternates.
@@ -44,7 +42,7 @@ export function decidingAny(
 ) {
   for (let index = rules.length - 1; index >= 0; index--) {
     const rule = rules[index]
-    if (!Wildcard.match(action, rule.action)) continue
+    if (!matchesAction(rule, action)) continue
     const spelling = spellings.find((item) => Wildcard.match(item, rule.resource, ignoresCase(action, item, options)))
     if (spelling !== undefined) return { rule, spelling }
   }

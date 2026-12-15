@@ -20,8 +20,7 @@ export * as CacheTools from "./tools.js"
 // current tools and the archive of the definitions sent before (`tool-definition:<hash>` in KV).
 
 import { ai, Message, ToolDefinition, type LanguageModel, type LLMRequest } from "@opencode/ai/effect"
-import { compileHttpRequest } from "@opencode/ai/route"
-import { foldTools, planToolUpdates, toolUpdateKinds, toolsUpdate } from "@opencode/ai/tool-updates"
+import { compileHttpRequest, foldTools, planToolUpdates, toolUpdateKinds, toolsUpdate } from "@opencode/ai/fork"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { Clock, Effect, Option, Schema } from "effect"
 import type { SessionSchema } from "../schema.js"

@@ -6,17 +6,18 @@ export * as CacheWire from "./wire.js"
 //
 // A WebSocket exchange never crosses the HTTP middleware; its frames carry the body the HTTP fallback would post, so
 // it is captured in that HTTP-equivalent form (`compileHttpRequest`), without authenticating it: the ledger names the
-// credential by its stored identity, and rendering must not load or refresh one. In dry-run mode the request is
-// captured and the exchange fails before any network I/O: the HTTP handler and the WebSocket executor are never called.
+// credential by its stored identity, and rendering must not load or refresh one. The exchange runs on the WebSocket
+// pool the call's context provides, so the tap wraps that pool. In dry-run mode the request is captured and the
+// exchange fails before any network I/O: the HTTP handler and the WebSocket executor are never called.
 
-import { AIError, TransportError, type HttpHandler, type LLMRequest } from "@opencode/ai/effect"
+import { AIError, WebSocket, type HttpHandler, type LLMRequest, type StreamOptions } from "@opencode/ai/effect"
 import {
   compileHttpRequest,
+  WebSocketPool,
   type HttpMiddleware,
-  type StreamOptions,
   type WebSocketChannelExecutor,
-} from "@opencode/ai/route"
-import { Cause, Clock, Effect } from "effect"
+} from "@opencode/ai/fork"
+import { Cause, Clock, Context, Effect, Option } from "effect"
 import { HttpClientRequest } from "effect/http"
 
 /** An HTTP-equivalent request as it reached the wire. Lives in memory only, and briefly: the headers carry credentials. */
@@ -57,11 +58,10 @@ export class DryRunCaptured extends Error {
 }
 
 export interface Wire {
-  /** The stream options with the tap installed around the given transports, when it records or captures. */
-  readonly options: (options: {
-    readonly http?: HttpMiddleware
-    readonly webSocket?: WebSocketChannelExecutor
-  }) => StreamOptions
+  /** The stream options with the tap installed around the given HTTP middleware, when it records or captures. */
+  readonly options: (options: StreamOptions) => StreamOptions
+  /** CONTEXT, a call's, with the tap installed around the WebSocket pool it provides, when it records or captures. */
+  readonly context: <R>(context: Context.Context<R>) => Context.Context<R>
   /** The request a dry run captured, once its stream has run; always undefined when sending. */
   readonly captured: () => Captured | undefined
 }
@@ -128,7 +128,7 @@ export const fromRequest = (request: LLMRequest) =>
 
 const dryRunTransportError = (url: string | undefined) =>
   new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message: DRY_RUN_MESSAGE,
       transport: "websocket",
       operation: "request",
@@ -198,16 +198,20 @@ export const make = (input: {
       }),
   })
 
+  const pool = (source: WebSocket.Source): WebSocket.Pool => ({
+    close: (session) => ("close" in source ? source.close(session) : Effect.void),
+    closeAll: "closeAll" in source ? source.closeAll : Effect.void,
+    [WebSocketPool.executorKey]: (options) => webSocket(WebSocketPool.executor(source, options)),
+  })
+
   // A send nobody accounts for needs no tap: the transports pass through untouched.
   const active = mode.type === "dryrun" || mode.sent !== undefined
   return {
-    options: (options) =>
-      active
-        ? { http: http(options.http), ...(options.webSocket ? { webSocket: webSocket(options.webSocket) } : {}) }
-        : {
-            ...(options.http ? { http: options.http } : {}),
-            ...(options.webSocket ? { webSocket: options.webSocket } : {}),
-          },
+    options: (options) => (active ? { ...options, http: http(options.http) } : options),
+    context: (context) => {
+      const source = Context.getOption(context, WebSocket.Service)
+      return active && Option.isSome(source) ? Context.add(context, WebSocket.Service, pool(source.value)) : context
+    },
     captured: () => captured,
   }
 }
@@ -215,6 +219,6 @@ export const make = (input: {
 /** True for the failure a dry run ends with once its request was captured. */
 export const isDryRunFailure = (error: unknown) => {
   if (error instanceof DryRunCaptured) return true
-  if (!(error instanceof AIError) || error.reason._tag !== "Transport") return false
+  if (!(error instanceof AIError) || error.reason._tag !== "Network") return false
   return error.reason.code === "dry-run" || error.reason.message.includes(DRY_RUN_MESSAGE)
 }

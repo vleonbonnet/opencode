@@ -38,7 +38,7 @@ describe("ForkCodeModeCatalog", () => {
     }),
   )
 
-  it.effect("lists the session's tools by name only, and points to search", () =>
+  it.effect("shows no signature for the tools upstream pins, and points to search", () =>
     Effect.gen(function* () {
       const echo = tool("echo", true)
       const lookup = tool("lookup")
@@ -47,29 +47,26 @@ describe("ForkCodeModeCatalog", () => {
           ForkCodeModeCatalog.adapt({
             tools: [{ type: "namespace", name: "notes", tools: [echo.entry, lookup.entry] }],
           }),
-          ForkCodeModeCatalog.signatureBudget,
         ),
       )
-      expect(initialized.text).toContain("- notes (2 tools, none shown)")
-      expect(initialized.text).toContain("find it with the global `search(...)` function")
+      expect(initialized.text).toContain("- notes")
+      expect(initialized.text).toContain("call `search(...)` first")
       expect(initialized.text).not.toContain("tools.echo(")
+      expect(echo.reads.count).toBe(0)
     }),
   )
 
-  it.effect("counts the tools a change adds instead of listing their signatures", () =>
+  it.effect("shows no signature for a pinned tool a change adds", () =>
     Effect.gen(function* () {
       const echo = tool("echo")
-      const lookup = tool("lookup")
+      const lookup = tool("lookup", true)
       const catalog = (...tools: ReadonlyArray<CodeModeCatalog.Tool>) =>
-        CodeModeInstructions.make(
-          ForkCodeModeCatalog.adapt({ tools: [{ type: "namespace", name: "notes", tools }] }),
-          ForkCodeModeCatalog.signatureBudget,
-        )
+        CodeModeInstructions.make(ForkCodeModeCatalog.adapt({ tools }))
       const initialized = yield* readInitial(catalog(echo.entry))
       const added = yield* readUpdate(catalog(echo.entry, lookup.entry), initialized)
-      expect(added.text).toContain("New tools are available in addition to those previously listed:")
-      expect(added.text).toContain("  - 1 more; search for them")
+      expect(added.text).toContain("lookup")
       expect(added.text).not.toContain("tools.lookup(")
+      expect(lookup.reads.count).toBe(0)
     }),
   )
 })

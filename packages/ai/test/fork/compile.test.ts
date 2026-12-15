@@ -1,20 +1,26 @@
 import { describe, expect } from "bun:test"
-import { Effect, Redacted, Schema } from "effect"
-import { AI, ai } from "../../src/effect.js"
-import { AnthropicMessages, OpenAIResponses } from "../../src/protocols.js"
-import { Auth, compileHttpRequest } from "../../src/route.js"
+import { Effect, Schema } from "effect"
+import { ai, Secret } from "../../src/effect.js"
+import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
+import { OpenResponses } from "../../src/protocols/open-responses.js"
+import { Auth } from "../../src/route/auth.js"
+import { compileHttpRequest } from "../../src/route/http-request.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { languageModel } from "../lib/model.js"
 
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))
 
 describe("compileHttpRequest", () => {
   it.effect("returns the URL, authenticated headers, and overlaid body the HTTP transport sends", () =>
     Effect.gen(function* () {
-      const model = OpenAIResponses.route
-        .with({ endpoint: { baseURL: "https://api.openai.test/v1" }, auth: Auth.bearer("secret") })
-        .model({ id: "gpt-5.5" })
+      const model = languageModel({
+        id: "gpt-5.5",
+        provider: "openai",
+        api: OpenResponses.api.with({ baseURL: "https://api.openai.test/v1" }),
+        auth: { type: "key", key: Secret.make("secret") },
+      })
       const request = ai.request({
         model,
         prompt: "Say hello.",
@@ -22,7 +28,7 @@ describe("compileHttpRequest", () => {
         http: { headers: { "x-extra": "1" }, body: { store: false } },
       })
       const sent: Array<{ url: string; headers: Record<string, string>; body: string }> = []
-      yield* AI.generate(request).pipe(
+      yield* ai.generate(request).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Effect.gen(function* () {
@@ -57,11 +63,16 @@ describe("compileHttpRequest", () => {
   it.effect("renders the request without authenticating it when asked", () =>
     Effect.gen(function* () {
       let loaded = 0
-      const credential = Auth.effect(Effect.sync(() => (loaded++, Redacted.make("secret"))))
+      const credential = Auth.effect(Effect.sync(() => (loaded++, Secret.make("secret"))))
       const request = ai.request({
-        model: AnthropicMessages.route
-          .with({ endpoint: { baseURL: "https://api.anthropic.test/v1" }, auth: credential.header("x-api-key") })
-          .model({ id: "claude-opus-5-5" }),
+        model: languageModel({
+          id: "claude-opus-5-5",
+          provider: "anthropic",
+          api: AnthropicMessages.api.with({
+            baseURL: "https://api.anthropic.test/v1",
+            auth: credential.header("x-api-key"),
+          }),
+        }),
         prompt: "Say hello.",
         http: { headers: { "x-extra": "1" }, body: { metadata: { user_id: "u" } } },
       })

@@ -90,6 +90,7 @@ export const key = (input: RemoteKey | LocalKey) => {
   const spec = {
     clientInfo: input.clientInfo ?? null,
     skills: input.skills ?? false,
+    apps: input.apps ?? false,
   } satisfies Record<keyof Omit<McpConnection.Spec, "name" | "directory" | "target">, Schema.Json>
   const timeout = {
     startup: input.config.timeout?.startup ?? null,
@@ -127,7 +128,8 @@ export const key = (input: RemoteKey | LocalKey) => {
             } satisfies Record<keyof Mcp.OAuthConfig, Schema.Json>),
       // A remote server's URL gains ?codemode=false unless Code Mode is off.
       codemode: input.config.codemode !== false,
-    } satisfies Record<keyof Mcp.RemoteConfig | "credential", Schema.Json>)
+      // Servers that use an identity are never pooled, so the key leaves it out and stays as it was.
+    } satisfies Record<Exclude<keyof Mcp.RemoteConfig, "identity"> | "credential", Schema.Json>)
   }
   // Only Locations on this host share local servers, so the execution plane is always the host.
   return canonicalJson({
@@ -163,11 +165,11 @@ interface Holder {
   observing: boolean
 }
 
-// Fork: a failed attempt of the shared connection. `answered` is true when the server was reached but refused or
-// broke the handshake.
+// Fork: a failed attempt of the shared connection. `refusal` says why connecting the same way again would fail the
+// same way: "answered" when the server was reached but refused or broke the handshake.
 interface Failed {
   readonly failure: McpConnection.Failure
-  readonly answered: boolean
+  readonly refusal?: "answered" | "missing"
 }
 
 interface Slot {
@@ -260,7 +262,7 @@ export const layer = Layer.effect(
               notify(slot, (holder) => holder.connected(slot.connection))
               return Effect.void
             }),
-            failed: (failure, answered) => fail(key, slot, { failure, answered }),
+            failed: (failure, refusal) => fail(key, slot, { failure, refusal }),
             legacy: (version) =>
               Effect.gen(function* () {
                 detach(key, slot)
@@ -304,7 +306,7 @@ export const layer = Layer.effect(
         Effect.onError((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.void
-            : fail(key, slot, { failure: { status: "failed", error: String(Cause.squash(cause)) }, answered: false }),
+            : fail(key, slot, { failure: { status: "failed", error: String(Cause.squash(cause)) } }),
         ),
       )
 
@@ -327,7 +329,7 @@ export const layer = Layer.effect(
     // Otherwise the server failed for everyone, as one that is unreachable does, and the slot stays theirs.
     const fail = (key: string, slot: Slot, failed: Failed) =>
       Effect.gen(function* () {
-        if (failed.answered && (yield* acceptsOwn(slot))) {
+        if (failed.refusal === "answered" && (yield* acceptsOwn(slot))) {
           detach(key, slot)
           unpoolable.set(key, "refused")
           yield* Effect.logWarning("mcp pool ignored: server refused the shared connection", {
@@ -416,7 +418,6 @@ export const layer = Layer.effect(
       if (slot.connected) return slot.connection
       const stopped: Failed = {
         failure: { status: "failed", error: "The shared connection stopped" },
-        answered: false,
       }
       return slot.failed ?? stopped
     })
@@ -511,7 +512,7 @@ export const layer = Layer.effect(
               current(holder, () =>
                 Effect.suspend(() => {
                   mode = { _tag: "Joining", claim, holder }
-                  return input.events.failed(failed.failure, failed.answered)
+                  return input.events.failed(failed.failure, failed.refusal)
                 }),
               ),
             unshared: () => current(holder, () => clear.pipe(Effect.andThen(alone(selected)))),
@@ -528,7 +529,7 @@ export const layer = Layer.effect(
           }
           // The claim stays: the next start of any holder tries the shared connection again, and each hears how it went.
           if ("failure" in outcome) {
-            yield* input.events.failed(outcome.failure, outcome.answered)
+            yield* input.events.failed(outcome.failure, outcome.refusal)
             return true
           }
           const raw = outcome.client

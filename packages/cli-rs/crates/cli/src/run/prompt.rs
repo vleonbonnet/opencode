@@ -14,8 +14,8 @@ use opencode_api::error::Error as ApiError;
 use opencode_api::generated::*;
 use opencode_api::js::{is_whitespace, truthy};
 use opencode_api::transport::SseResponse;
-use opencode_ui::terminal_text;
-use opencode_ui::tool_info::{tool_inline_info, tool_output_text};
+use opencode_tui_ui::terminal_text;
+use opencode_tui_ui::tool_info::{tool_inline_info, tool_output_text};
 use opencode_util::json_object;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -343,6 +343,10 @@ impl Run {
                             let _ = client.shell_remove(&input).await;
                         }
                         "subagent" => interrupt(client, text(&job["childSessionID"])).await,
+                        "codemode" => {
+                            let input = ExperimentalJobCancelInput { id: text(&job["id"]).to_owned() };
+                            let _ = client.experimental_job_cancel(&input).await;
+                        }
                         _ => {}
                     }
                 }
@@ -352,12 +356,12 @@ impl Run {
             let mark = self.ended_mark();
             self.session_wait().await?;
             let pending = self.background().await?;
-            // Image, video and Code Mode jobs can't be cancelled through the API, so waiting on them would only hold the exit.
+            // Image and video jobs can't be cancelled through the API, so waiting on them would only hold the exit.
             match pending {
                 None => return Ok(()),
                 Some(pending)
                     if !pending.is_empty()
-                        && pending.iter().all(|job| matches!(text(&job["kind"]), "image" | "video" | "codemode")) =>
+                        && pending.iter().all(|job| matches!(text(&job["kind"]), "image" | "video")) =>
                 {
                     return Ok(());
                 }
@@ -1043,7 +1047,7 @@ impl Renderer {
 
 /// `toolInlineInfo` over the JSON part, its text without control characters. The generated type needs `metadata`
 /// and `content`, which the TS summary reads as optional.
-fn inline(part: &Value, directory: &str) -> Option<opencode_ui::tool_info::ToolInline> {
+fn inline(part: &Value, directory: &str) -> Option<opencode_tui_ui::tool_info::ToolInline> {
     let mut part = part.clone();
     if let Some(state) = part["state"].as_object_mut() {
         state.entry("metadata").or_insert_with(|| json!({}));

@@ -11,9 +11,8 @@
 import { Database } from "bun:sqlite"
 import path from "node:path"
 import { Global } from "@opencode/util/global"
-import { AnthropicMessages } from "@opencode/ai/protocols"
-import { Auth } from "@opencode/ai/route"
-import { ToolDefinition } from "@opencode/ai/effect"
+import { Messages } from "@opencode/ai/apis"
+import { Provider, ToolDefinition } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { CacheTools } from "../../src/session/cache/tools.js"
 
@@ -29,12 +28,15 @@ const file = path.resolve(Global.Path.data, option("--db") ?? process.env.OPENCO
 const Seed = Schema.Array(
   Schema.Struct({ hash: Schema.String, source: Schema.String, definition: Schema.toCodecJson(ToolDefinition) }),
 )
-const seeds = Schema.decodeUnknownSync(Seed)(await Bun.file(path.join(import.meta.dir, "tool-archive-seed.json")).json())
+const seeds = Schema.decodeUnknownSync(Seed)(
+  await Bun.file(path.join(import.meta.dir, "tool-archive-seed.json")).json(),
+)
 
 // Every Claude route the ledger recorded these hashes on speaks Anthropic Messages, which lowers a tool the same way.
-const model = AnthropicMessages.route
-  .with({ endpoint: { baseURL: "https://api.anthropic.com/v1" }, auth: Auth.none })
-  .model({ id: "claude-opus-5-5" })
+const model = Provider.make({
+  id: "anthropic",
+  apis: { language: Messages.with({ baseURL: "https://api.anthropic.com/v1" }) },
+})().model("claude-opus-5-5")
 for (const seed of seeds) {
   const key = await Effect.runPromise(CacheTools.keyOf(model, seed.definition))
   if (key !== seed.hash) {

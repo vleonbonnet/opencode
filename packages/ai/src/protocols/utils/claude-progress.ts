@@ -1,7 +1,7 @@
 import { Effect, Result } from "effect"
 import { Base64 } from "effect/encoding"
 import type { AIError } from "../../schema/index.js"
-import { StreamEvent, type ProviderMetadata } from "../../schema/index.js"
+import { StreamEvent, type NativeMetadata } from "../../schema/index.js"
 
 /**
  * Fork: Claude 5 models can write a progress update before a tool call, a note for the user rather than reasoning.
@@ -57,14 +57,14 @@ export const blockKind = (signature: string) => {
   return kind && new TextDecoder().decode(kind)
 }
 
-const signature = (metadata: ProviderMetadata | undefined) =>
+const signature = (metadata: NativeMetadata | undefined) =>
   Object.values(metadata ?? {})
     .map((entry) => entry.signature)
     .find((value) => typeof value === "string")
 
 const progress = (event: StreamEvent) => {
   if (event.type !== "reasoning-end") return event
-  const value = signature(event.providerMetadata)
+  const value = signature(event.native)
   if (typeof value !== "string" || blockKind(value) !== PROGRESS) return event
   return StreamEvent.reasoningEnd({ ...event, progress: true })
 }

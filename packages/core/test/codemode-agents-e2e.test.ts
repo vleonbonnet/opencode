@@ -1,12 +1,14 @@
+import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { describe, expect } from "bun:test"
 import path from "path"
-import { AI, AIError, InvalidRequestError, LanguageModel } from "@opencode/ai/effect"
+import { AI, AIError } from "@opencode/ai/effect"
 import type { LLMRequest } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -39,12 +41,15 @@ import { CallID } from "@opencode/schema/tool"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Context, Deferred, Effect, Fiber, Layer, Ref, Result, Schema, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Ref, Result, Schema, Stream } from "effect"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { noToolCalls, registerToolPlugin } from "./lib/tool"
+import { languageModel } from "../../ai/test/lib/model"
+
+import { SubagentModel } from "@opencode/core/session/subagent-model"
 
 const e2e = testEffect(Layer.empty)
 
@@ -55,6 +60,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
       Effect.gen(function* () {
         const hooks = yield* PluginHooks.Service
         const registry = yield* CodeModeAgents.Service
+        yield* registerToolPlugin(SubagentTool.Plugin, {}, (name, callback) => hooks.register("tool", name, callback))
         yield* registerToolPlugin(CodeModeAgentsPlugin.Plugin, {
           session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) },
         })
@@ -65,6 +71,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
     deps: [
       Agent.node,
       CodeModeAgents.node,
+      CodeModeRepl.node,
       Config.node,
       Environment.node,
       FileAccess.node,
@@ -76,6 +83,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
       PluginHooks.node,
       Session.node,
       Skill.node,
+      SubagentModel.node,
       Bus.node,
       SubagentJob.node,
       Tool.node,
@@ -102,7 +110,11 @@ const modelLayer = Layer.succeed(
     resolve: (_session, _available, request) =>
       Effect.succeed(
         SessionRunnerModel.resolved(
-          LanguageModel.make({ id: request.agent, provider: "test", route: OpenAIChat.route }),
+          languageModel({
+            id: request.agent,
+            provider: "test",
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
             cost: [],
@@ -121,17 +133,20 @@ const script = (responses: Record<string, ReadonlyArray<Response>>) => {
     queues.get(request.model.id)?.shift() ?? TestLLM.text("unexpected request", "unexpected")
 }
 
-const harness = Effect.fnUntraced(function* () {
+const harness = Effect.fnUntraced(function* (depth?: number) {
   const dir = yield* tmpdirScoped()
   yield* Effect.promise(() =>
-    Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { codemode_agents: true } })),
+    Bun.write(
+      path.join(dir.path, "opencode.json"),
+      JSON.stringify({ experimental: { codemode_agents: true, subagent_depth: depth } }),
+    ),
   )
   const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
   const captured = yield* Ref.make<CodeModeAgents.Implementation | undefined>(undefined)
   const scope = yield* Effect.scope
   const global = yield* Layer.buildWithScope(tempGlobalLayer, scope)
   const llmContext = yield* Layer.buildWithScope(
-    TestLLM.testLayer({ fallback: TestLLM.text("fallback", "fallback") }),
+    TestLLM.layer({ fallback: TestLLM.text("fallback", "fallback") }),
     scope,
   )
   const context = yield* Layer.buildWithScope(
@@ -236,9 +251,7 @@ describe("agent()", () => {
         "structured_output",
       )
       // The registered plugin is what makes the parent get the guide.
-      expect(JSON.stringify(requests.find((request) => request.model.id === "build"))).toContain(
-        "llm() in Code Mode",
-      )
+      expect(JSON.stringify(requests.find((request) => request.model.id === "build"))).toContain("llm() in Code Mode")
       const [session] = (yield* h.sessions.list({ parentID: h.parent.id })).data
       expect(session?.title).toBe("bug hunt")
       expect(session && CodeModeAgents.isClosedWorker(session.id, session.metadata)).toBe(true)
@@ -263,29 +276,44 @@ describe("agent()", () => {
     }),
   )
 
-  e2e.live("releases an orphaned agent() child on restart instead of reviving it", () =>
+  e2e.live("releases a durable agent() child on restart when no script resumes to wait on it", () =>
     Effect.gen(function* () {
       const h = yield* harness()
-      const childID = Session.ID.create()
+      // A durable child and an older marker written before durable agent() both have nobody left to resume them.
+      const durableID = Session.ID.create()
+      const legacyID = Session.ID.create()
       yield* h.sessions.create({
-        id: childID,
+        id: durableID,
         parentID: h.parent.id,
         title: "orphan",
         agent: Agent.ID.make("reviewer"),
-        metadata: { [CodeModeAgents.METADATA_KEY]: { childID, structured: false } },
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: durableID, structured: false, kind: "agent" } },
       })
-      yield* h.store.claim(childID)
-      expect(yield* h.store.listSuspended()).toContain(childID)
+      yield* h.sessions.create({
+        id: legacyID,
+        parentID: h.parent.id,
+        title: "legacy orphan",
+        agent: Agent.ID.make("reviewer"),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: legacyID, structured: false } },
+      })
+      yield* h.store.claim(durableID)
+      yield* h.store.claim(legacyID)
+      expect(yield* h.store.listSuspended()).toEqual(expect.arrayContaining([durableID, legacyID]))
 
       yield* h.restart.resumeSuspendedSessions
-      expect(yield* h.store.listSuspended()).not.toContain(childID)
+      expect(yield* h.store.listSuspended()).not.toContain(durableID)
+      expect(yield* h.store.listSuspended()).not.toContain(legacyID)
+      for (const id of [durableID, legacyID]) {
+        const session = yield* h.sessions.get(id)
+        expect(CodeModeAgents.isClosedWorker(id, session.metadata)).toBe(true)
+      }
       expect(yield* h.llm.requests()).toHaveLength(0)
     }),
   )
 
   e2e.live("without a schema returns the child's final text; calls started together all finish", () =>
     Effect.gen(function* () {
-      const h = yield* harness()
+      const h = yield* harness(1)
       const result = yield* h.run(
         `return await Promise.all([1, 2].map((n) => agent("Say hi " + n, { agent: "reviewer" })))`,
         {
@@ -293,6 +321,15 @@ describe("agent()", () => {
         },
       )
       expect(JSON.parse(result)).toEqual(["hi", "hi"])
+      // Children at the depth limit only get the llm() guide.
+      const requests = yield* h.llm.requests()
+      const parent = requests.find((request) => request.model.id === "build")!
+      const child = requests.find((request) => request.model.id === "reviewer")!
+      expect(toolNames(parent)).toContain("subagent")
+      expect(toolNames(child)).not.toContain("subagent")
+      expect(JSON.stringify(parent.system)).toContain("await agent(")
+      expect(JSON.stringify(child.system)).toContain("## llm() in Code Mode")
+      expect(JSON.stringify(child.system)).not.toContain("await agent(")
     }),
   )
 
@@ -310,6 +347,23 @@ describe("agent()", () => {
         },
       )
       expect(JSON.parse(result)).toEqual({ bugs: ["off by one"] })
+    }),
+  )
+
+  e2e.live("fails with the reminder turn's error and the child session", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const message = yield* h.run(
+        `return await agent("Find bugs", { agent: "reviewer", schema: { type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false } }).then(() => "no error", (error) => error.message)`,
+        {
+          reviewer: [
+            TestLLM.text("I forgot", "miss-1"),
+            TestLLM.failAfter(new AIError({ reason: new AIError.InvalidRequest({ message: "provider exploded" }) })),
+          ],
+        },
+      )
+      const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      expect(message).toBe(`provider exploded (session ${child!.id})`)
     }),
   )
 
@@ -363,7 +417,7 @@ describe("agent()", () => {
           reviewer: [
             TestLLM.text("I forgot", "miss-1"),
             TestLLM.text("Still forgot", "miss-2"),
-            TestLLM.failAfter(new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) })),
+            TestLLM.failAfter(new AIError({ reason: new AIError.InvalidRequest({ message: "provider exploded" }) })),
             TestLLM.text("should not run", "extra"),
           ],
         },
@@ -381,7 +435,7 @@ describe("agent()", () => {
       const h = yield* harness()
       const result = yield* h.run(`return await agent("Say hi", { agent: "reviewer", retries: 1 })`, {
         reviewer: [
-          TestLLM.failAfter(new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) })),
+          TestLLM.failAfter(new AIError({ reason: new AIError.InvalidRequest({ message: "provider exploded" }) })),
           TestLLM.text("hi", "child-retry"),
         ],
       })
@@ -456,6 +510,41 @@ describe("agent()", () => {
       expect(CodeModeAgents.isClosedWorker(abortedID, closed.metadata)).toBe(true)
     }),
   )
+
+  e2e.live("fails only this call when something else interrupts its child", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const implementation = h.implementation
+      if (implementation === undefined) throw new Error("agent() is not registered")
+      const execution: Parameters<CodeModeAgents.Implementation["llm"]>[1] = {
+        sessionID: h.parent.id,
+        agent: Agent.ID.make("build"),
+        messageID: SessionMessage.ID.make("msg_child_interrupted"),
+        id: CallID.make("call_child_interrupted"),
+        progress: () => Effect.void,
+        tool: noToolCalls,
+        signal: new AbortController().signal,
+      }
+      const started = yield* Deferred.make<void>()
+      yield* h.llm.push(Stream.fromEffect(Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))))
+      const input = { prompt: "Hang until interrupted", agent: "reviewer", retries: 1 }
+      const data = yield* implementation.agent.start(input, execution)
+      yield* Deferred.await(started)
+
+      // Interrupting the child (as opencode.session.interrupt does) must reject this agent() call, not interrupt the
+      // wait and with it the Code Mode run and every sibling lane.
+      const waitFiber = yield* Effect.forkChild(implementation.agent.wait(data, input, execution))
+      // Let the wait join the child's run first.
+      yield* Effect.sleep("50 millis")
+      yield* h.sessions.interrupt(Session.ID.make(data.childSessionID))
+      const exit = yield* Fiber.await(waitFiber)
+      expect(Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause)).toBe(true)
+      if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toBeInstanceOf(CodeModeAgents.CallError)
+      // The interrupt is not a failed attempt: retries must not prompt the child to start the task again.
+      const prompts = yield* h.sessions.messages({ sessionID: Session.ID.make(data.childSessionID), type: "user" })
+      expect(prompts).toHaveLength(1)
+    }),
+  )
 })
 
 describe("llm()", () => {
@@ -489,7 +578,7 @@ describe("llm()", () => {
           build: [
             TestLLM.failAfter(
               new AIError({
-                reason: new InvalidRequestError({ message: "Only tool_choice: auto is supported by this gateway" }),
+                reason: new AIError.InvalidRequest({ message: "Only tool_choice: auto is supported by this gateway" }),
               }),
             ),
             TestLLM.toolCall("call-auto", "respond", { ok: true }),
@@ -696,6 +785,7 @@ describe("agent.start() worker handles", () => {
       const closed = yield* h.sessions.get(workerID)
       expect(CodeModeAgents.sessionMarker(workerID, closed.metadata)).toEqual({
         childID: workerID,
+        kind: "worker",
         structured: false,
         closed: true,
       })
@@ -797,6 +887,31 @@ describe("agent.start() worker handles", () => {
       expect(CodeModeAgents.isClosedWorker(deadWorkerID, updated.metadata)).toBe(true)
       const promptError = yield* h.sessions.prompt({ sessionID: deadWorkerID, text: "after restart" }).pipe(Effect.flip)
       expect(promptError._tag).toBe("Session.ClosedError")
+    }),
+  )
+
+  e2e.live("rejects structured_output inside execute or nested context.tool.call", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const tools = yield* Tool.Service.use((s) => Effect.succeed(s)).pipe(Effect.provide(h.locations.get(h.location)))
+      yield* tools.transform((ed) =>
+        ed.add({
+          name: "proxy_out",
+          description: "Proxy",
+          input: Schema.Struct({}),
+          execute: (_, ctx) => ctx.tool.call(CodeModeAgents.OUTPUT_TOOL, { ok: true }),
+        }),
+      )
+      const snap = yield* tools.snapshot(undefined, { mode: { full: false, agents: true } })
+      const code = `return [await tools.structured_output({ ok: true }).catch((e) => e.message), await tools.proxy_out({}).catch((e) => e.message)]`
+      const res = yield* snap.execute({
+        sessionID: h.parent.id,
+        agent: Agent.ID.make("build"),
+        messageID: SessionMessage.ID.make("msg_so"),
+        call: { type: "tool-call", id: "call-so", name: "execute", input: { code } },
+      })
+      const msg = "structured_output must be called directly, not inside execute."
+      expect(JSON.parse((res.output as { output: string }).output)).toEqual([msg, msg])
     }),
   )
 })

@@ -1,14 +1,13 @@
 import { describe, expect } from "bun:test"
-import { LanguageModel, Message, SystemPart } from "@opencode/ai/effect"
-import { AnthropicMessages, OpenAIChat } from "@opencode/ai/protocols"
+import { Message, SystemPart, type LanguageModel } from "@opencode/ai/effect"
+import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import {
-  AmazonBedrock,
-  AmazonBedrockMantle,
-  AnthropicCompatible,
-  CloudflareAIGateway,
-  GoogleVertexMessages,
-  MiniMax,
-  VercelAIGateway,
+  amazonBedrock,
+  anthropicCompatible,
+  cloudflareAIGateway,
+  googleVertex,
+  minimax,
+  vercelAIGateway,
 } from "@opencode/ai/providers"
 import { compileRequest } from "@opencode/ai/testing"
 import { Agent } from "@opencode/schema/agent"
@@ -20,9 +19,10 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { DateTime, Effect } from "effect"
+import { Context, DateTime, Effect } from "effect"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
+import { languageModel } from "../../../ai/test/lib/model"
 
 const it = testEffect(PluginTestLayer)
 
@@ -35,49 +35,55 @@ const session = Session.Info.make({
   location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
 })
 const transport = SessionModelTransport.Service.of({
-  bind: () => ({ execute: () => Effect.die("unused WebSocket execution") }),
+  context: () => Context.empty(),
   close: () => Effect.void,
   closeAll: Effect.void,
 })
 
+const anthropicModel = (id: string, provider = "anthropic") =>
+  languageModel({ id, provider, api: Messages.with({ baseURL: "https://api.anthropic.com/v1" }) })
+const bedrock = amazonBedrock({ apiKey: "fixture", region: "us-east-1" })
+const gateway = vercelAIGateway({ apiKey: "fixture" })
+
 const oneHour = {
-  Anthropic: AnthropicMessages.route.model({ id: "claude-opus-5-5" }),
-  "GitHub Copilot Claude": AnthropicMessages.route.model({ id: "claude-opus-5.5", provider: "github-copilot" }),
-  "an Anthropic-compatible gateway": AnthropicCompatible.configure({
+  Anthropic: anthropicModel("claude-opus-5-5"),
+  "GitHub Copilot Claude": anthropicModel("claude-opus-5.5", "github-copilot"),
+  "an Anthropic-compatible gateway": anthropicCompatible({
     apiKey: "fixture",
     baseURL: "https://gateway.example/v1",
     provider: "gateway",
   }).model("claude-sonnet-5-1"),
-  "Vertex Claude": GoogleVertexMessages.configure({
-    accessToken: "fixture",
-    project: "project",
-    location: "us-east5",
-  }).model("claude-opus-4-5@20251101"),
-  "Bedrock Mantle Claude": AmazonBedrockMantle.configure({ apiKey: "fixture", region: "us-east-1" }).messages(
-    "anthropic.claude-opus-5-5",
+  "Vertex Claude": googleVertex({ accessToken: "fixture", project: "project", location: "us-east5" }).model(
+    "claude-opus-4-5@20251101",
+    { api: "messages" },
   ),
-  "Cloudflare AI Gateway Claude": CloudflareAIGateway.messagesRoute.model({ id: "anthropic/claude-opus-5-5" }),
-  "Vercel AI Gateway Claude": VercelAIGateway.configure({ apiKey: "fixture" }).messages("anthropic/claude-opus-5.5"),
+  "Bedrock Mantle Claude": bedrock.model("anthropic.claude-opus-5-5", { api: "messages" }),
+  "Cloudflare AI Gateway Claude": cloudflareAIGateway({ accountId: "fixture", gatewayApiKey: "fixture" }).model(
+    "anthropic/claude-opus-5-5",
+    {
+      api: "messages",
+    },
+  ),
+  "Vercel AI Gateway Claude": gateway.model("anthropic/claude-opus-5.5", { api: "messages" }),
 } satisfies Record<string, LanguageModel>
 
 const defaultTTL = {
-  "a non-Claude model on Anthropic Messages": MiniMax.configure({ apiKey: "fixture" }).messages("MiniMax-M3"),
-  "a non-Claude model through Vercel's Anthropic Messages route": VercelAIGateway.configure({
-    apiKey: "fixture",
-  }).messages("openai/gpt-5.5"),
-  "Claude on Bedrock Converse": AmazonBedrock.configure({ apiKey: "fixture", region: "us-east-1" }).model(
-    "anthropic.claude-opus-5-5",
-  ),
+  "a non-Claude model on Anthropic Messages": minimax({ apiKey: "fixture" }).model("MiniMax-M3"),
+  "a non-Claude model through Vercel's Anthropic Messages API": gateway.model("openai/gpt-5.5", { api: "messages" }),
+  "Claude on Bedrock Converse": bedrock.model("anthropic.claude-opus-5-5"),
   // Bedrock caches these releases for five minutes only.
-  "a five-minute Claude release on Bedrock Mantle": AmazonBedrockMantle.configure({
-    apiKey: "fixture",
-    region: "us-east-1",
-  }).messages("us.anthropic.claude-sonnet-4-20250514-v1:0"),
-  "a Claude release Bedrock does not cache, on Bedrock Mantle": AmazonBedrockMantle.configure({
-    apiKey: "fixture",
-    region: "us-east-1",
-  }).messages("anthropic.claude-3-haiku-20240307-v1:0"),
-  "an OpenAI Chat model": OpenAIChat.route.model({ id: "gpt-5.5" }),
+  "a five-minute Claude release on Bedrock Mantle": bedrock.model("us.anthropic.claude-sonnet-4-20250514-v1:0", {
+    api: "messages",
+  }),
+  "a Claude release Bedrock does not cache, on Bedrock Mantle": bedrock.model(
+    "anthropic.claude-3-haiku-20240307-v1:0",
+    { api: "messages" },
+  ),
+  "an OpenAI Chat model": languageModel({
+    id: "gpt-5.5",
+    provider: "openai",
+    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
+  }),
 } satisfies Record<string, LanguageModel>
 
 const prepare = (

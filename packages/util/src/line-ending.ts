@@ -4,6 +4,7 @@ const crlf = "\r\n"
 
 /** The dominant line ending in text, or fallback when CRLF and LF are equally common (including when neither occurs). */
 export function dominant(text: string, fallback: string) {
+  if (!text.includes(crlf)) return text.includes("\n") ? "\n" : fallback
   const crlfCount = text.split(crlf).length - 1
   const lfCount = text.split("\n").length - 1 - crlfCount
   if (crlfCount === lfCount) return fallback

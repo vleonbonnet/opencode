@@ -3,15 +3,15 @@ import { fromUtf8, toUtf8 } from "@smithy/util-utf8"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { Base64 } from "effect/encoding"
-import { ai } from "../../src/effect.js"
-import { AmazonBedrock } from "../../src/providers.js"
-import { Auth } from "../../src/route.js"
+import { ai, Secret } from "../../src/effect.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
 import { ClaudeProgress } from "../../src/protocols/utils/claude-progress.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { generateResponse } from "../lib/response.js"
 import { sseEvents } from "../lib/sse.js"
+import { languageModel } from "../lib/model.js"
 
 // Signatures are built here with the observed layout rather than copied from real responses, which encrypt the
 // conversation they came from.
@@ -64,9 +64,12 @@ describe("ClaudeProgress.blockKind", () => {
   })
 })
 
-const anthropic = AnthropicMessages.route
-  .with({ endpoint: { baseURL: "https://api.anthropic.test/v1/" }, auth: Auth.header("x-api-key", "test") })
-  .model({ id: "claude-opus-5-5" })
+const anthropic = languageModel({
+  id: "claude-opus-5-5",
+  provider: "anthropic",
+  api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.test/v1/" }),
+  auth: { type: "key", key: Secret.make("test") },
+})
 
 const thinking = (index: number, summary: string, signature: string) => [
   { type: "content_block_start", index, content_block: { type: "thinking", thinking: "" } },
@@ -122,9 +125,10 @@ describe("Claude progress updates", () => {
         }, 0)
         return fixedResponse(out.slice().buffer, { headers: { "content-type": "application/vnd.amazon.eventstream" } })
       }
-      const model = AmazonBedrock.configure({ baseURL: "https://bedrock-runtime.test", apiKey: "test-bearer" }).model(
-        "anthropic.claude-opus-5-5-v1:0",
-      )
+      const model = AmazonBedrock.model("anthropic.claude-opus-5-5-v1:0", {
+        baseURL: "https://bedrock-runtime.test",
+        apiKey: "test-bearer",
+      })
       const request = ai.request({ model, prompt: "Ask me.", cache: "none", maxTokens: 64 })
       const signed = (index: number, signature: string) => [
         ["contentBlockDelta", { contentBlockIndex: index, delta: { reasoningContent: { text: "A note." } } }] as const,
