@@ -1,9 +1,9 @@
 export * as ToolUserStop from "./user-stop.js"
 
 import { Tool } from "@opencode/schema/tool"
-import { Cause, Result } from "effect"
+import { Cause, Predicate, Result } from "effect"
 import { Permission } from "../permission.js"
-import { QuestionTool } from "./plugin/question.js"
+import type { QuestionTool } from "./plugin/question.js"
 
 export type Error = Permission.DeclinedError | QuestionTool.CancelledError
 
@@ -16,8 +16,9 @@ export function fromCause<E>(cause: Cause.Cause<E>): Result.Result<Error, Cause.
       if (Cause.isFailReason(reason)) return unwrap(reason.error)
     })
     .find(
+      // By tag: the question plugin imports Session, which reaches tool.ts, so importing its error here makes a cycle.
       (value): value is Error =>
-        value instanceof Permission.DeclinedError || value instanceof QuestionTool.CancelledError,
+        value instanceof Permission.DeclinedError || Predicate.isTagged(value, "QuestionTool.CancelledError"),
     )
   return stop ? Result.succeed(stop) : Result.fail(cause)
 }
