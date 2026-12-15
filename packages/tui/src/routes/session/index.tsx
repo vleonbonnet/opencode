@@ -348,6 +348,7 @@ export function Session(props: {
   })
   const editor = useEditorContext()
   const [rowsSynced, setRowsSynced] = createSignal(false)
+  let pendingWindow: { oldest?: string; first?: SessionRow; start: number; end?: number } | undefined
   const rows = createSessionRows(
     () => route.sessionID,
     (id) => {
@@ -355,6 +356,16 @@ export function Session(props: {
     },
     // A scroll-triggered history load joins this boundary load instead of publishing its own page.
     () => pinAbove(),
+    (delta) => {
+      const window = pendingWindow
+      if (!window || messages()[0]?.id === window.oldest) return
+      pendingWindow = undefined
+      const index = window.first ? rows.indexOf(window.first) : -1
+      const shift = index >= 0 ? index - window.start : delta
+      if (shift <= 0) return
+      setHiddenRows(window.start + shift)
+      if (window.end !== undefined) setVisibleRowsEnd(window.end + shift)
+    },
   )
   const boundaries = createMemo(() => messageBoundaryIDs(rows, messages()))
   const anchors = createTimelineAnchors()
@@ -1333,7 +1344,24 @@ export function Session(props: {
       group: "Session",
       slash: { name: "timeline" },
       run: () => {
-        dialog.replace(() => <DialogTimeline sessionID={route.sessionID} onMove={jumpToMessage} />)
+        const id = route.sessionID
+        dialog.replace(() => (
+          <DialogTimeline
+            sessionID={id}
+            onMove={jumpToMessage}
+            beforePublish={() => {
+              if (route.sessionID !== id) return
+              pinAbove()
+              if (hiddenRows() === undefined) return
+              const start = hidden()
+              const window = { oldest: messages()[0]?.id, first: rows[start], start, end: visibleRowsEnd() }
+              pendingWindow = window
+              queueMicrotask(() => {
+                if (pendingWindow === window) pendingWindow = undefined
+              })
+            }}
+          />
+        ))
       },
     },
     {
