@@ -12,7 +12,9 @@ mod inner;
 #[path = "sig.rs"]
 mod sig;
 
-pub(super) use sig::{is_subagent_running, spec_sig, turn_tail_ver_hash, user_mentions_hash};
+pub(super) use sig::{
+    files_steps_wrap, is_subagent_running, spec_sig, turn_tail_ver_hash, user_mentions_hash,
+};
 
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -178,7 +180,7 @@ impl TimelineRowCtx {
         latest_copy: Option<usize>,
     ) -> Self {
         let dynamic_hash = inner::hash_dynamic(inner::DynamicHashInputs {
-            code_wrap_overrides: s.code_wrap_overrides(),
+            code_wrap_stamp: s.code_wrap_session_stamp(session),
             copied_stamp: s.copied_state().session_stamp(session),
             diagram_open_id: s.diagrams().open_id(),
             media_store: s.media_store(),

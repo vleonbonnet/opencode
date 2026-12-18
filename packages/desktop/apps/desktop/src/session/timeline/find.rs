@@ -40,6 +40,10 @@ impl FindHost for App {
         self.own_transcript_version(session)
     }
 
+    fn transcript_source_id(&self) -> u64 {
+        session_view::TimelineHost::transcript_source_id(self)
+    }
+
     fn session_revert(&self, session: &str) -> Option<&str> {
         self.session_untracked(session).and_then(opencode_kit::model::SessionInfo::revert)
     }
@@ -74,6 +78,10 @@ impl FindHost for App {
 
     fn wrap_code_blocks(&self) -> bool {
         self.settings.wrap_code_blocks
+    }
+
+    fn find_previews_enabled(&self) -> bool {
+        self.settings.find_previews()
     }
 
     fn composer_focused_mut(&mut self) -> &mut bool {
@@ -208,6 +216,21 @@ impl Feature<App> for FindFeature {
             )
             .bind_id(Bind::Find.id())
             .when(|s| s.active_session_id().is_some()),
+        );
+        builder.register_overlay(
+            opencode_kernel::OverlayRegistration::<App>::new("overlay.find_preview")
+                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
+                    if s.window.is_settings()
+                        || s.settings_open()
+                        || !matches!(*s.route, Route::Session { .. })
+                        || !FindHost::timeline_visible(s)
+                    {
+                        return Vec::new();
+                    }
+                    let p = &crate::palette::pal(s.dark(cx));
+                    preview_overlay(s, p).into_iter().collect()
+                })
+                .above("overlay.add_menu"),
         );
         builder.register_escape_layer(
             EscapeLayer::<App>::new(

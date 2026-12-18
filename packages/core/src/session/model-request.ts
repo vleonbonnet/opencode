@@ -80,8 +80,9 @@ const WINDOW_HEADROOM = 0.01
 // Never ask for less; only reachable with automatic compaction off, since it keeps the window from filling this far.
 const OUTPUT_TOKEN_MIN = 1_024
 
-/** Tool errors, plus the user declining a permission or dismissing a question. */
-export type ExecuteError = Tool.Error | Permission.DeclinedError | QuestionTool.CancelledError
+export type InteractionError = Permission.DeclinedError | Permission.CancelledError | QuestionTool.CancelledError
+/** Tool failures and interactions that stop the step or require a new Location. */
+export type ExecuteError = Tool.Error | InteractionError
 
 export interface Prepared<Event = SessionRequest> {
   readonly event: Event
@@ -131,21 +132,39 @@ export const outputLimit = (limit: Model.Info["limit"], inputTokens?: Input["inp
   return Math.min(requested, Math.max(OUTPUT_TOKEN_MIN, room))
 }
 
-export const baseTranscript = (input: {
-  readonly agent: Agent.Info
+interface History {
   readonly model: SessionRunnerModel.Resolved
-  readonly tools: Tool.Snapshot
-  readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
   /** Reasoning that later requests leave out or replay as text (the Session's dropped-thinking markers). */
   readonly dropped?: ReadonlyArray<CacheReplay.DroppedReasoning>
   readonly attachmentPaths?: AttachmentPaths
-}) => {
+}
+
+export const replay = (input: History) => {
   // Dropped reasoning leaves the history before the request builder converts it.
   input = { ...input, messages: CacheReplay.apply(input.messages, input.model.ref, input.dropped) }
   const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
   return {
     metadataKey,
+    // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
+    messages: input.messages.flatMap((message) =>
+      toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
+        (item): SessionHookMessage.RequestMessage =>
+          message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
+      ),
+    ),
+  }
+}
+
+export const baseTranscript = (
+  input: History & {
+    readonly agent: Agent.Info
+    readonly tools: Tool.Snapshot
+    readonly initial: ReadonlyArray<Instructions.Rendered>
+  },
+) => {
+  return {
+    ...replay(input),
     system: [
       SystemPart.make(
         input.agent.system
@@ -157,13 +176,6 @@ export const baseTranscript = (input: {
         metadata: { experimental: { instructions: input.initial } },
       },
     ].filter((part) => part.text.length > 0),
-    // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
-    messages: input.messages.flatMap((message) =>
-      toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
-        (item): SessionHookMessage.RequestMessage =>
-          message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
-      ),
-    ),
   }
 }
 
@@ -690,14 +702,14 @@ export const layer = Layer.effect(
         context: wire.context(transport.context(interceptor)),
         retry: (event: Parameters<Prepared["retry"]>[0]) =>
           hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
-        // Permission.assert and the question tool throw declines as defects so tools cannot
-        // catch them and turn a "no" into model-visible output. Recover them here as failures,
-        // including declines a tool rethrew and its wrapper attached to a Tool.Error, as Promise
-        // plugin tools do.
+        // Permission and question tools raise interaction errors as defects. Promise plugins
+        // can also rethrow them wrapped in a Tool.Error.
         executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
           tools
             .execute({ ...call, definitions: hooked })
-            .pipe(Effect.catchCauseFilter(ToolUserStop.fromCause, (decline) => Effect.fail(decline))),
+            .pipe(
+              Effect.catchCauseFilter(ToolUserStop.interactionFromCause, (interaction) => Effect.fail(interaction)),
+            ),
       }
     })
 

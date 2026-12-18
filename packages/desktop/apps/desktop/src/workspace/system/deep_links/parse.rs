@@ -39,30 +39,6 @@ pub(crate) fn is_local_directory(directory: &str) -> bool {
     true
 }
 
-const MAX_SESSION_ID_LENGTH: usize = 256;
-
-/// A session link `<own>://session/<id>` (`parseSessionLink`, `machine.ts:155-168`,
-/// `opencode#64180`, `opencode#67608`): requires `^ses[A-Za-z0-9._-]+$`, length `<= 256`, and no
-/// `..` traversal segments.
-pub(super) fn session_link(url: &str, own: &str) -> Option<String> {
-    let (scheme, rest) = url.trim().split_once("://")?;
-    if !scheme.eq_ignore_ascii_case(own) {
-        return None;
-    }
-    let path = rest.split(['?', '#']).next().unwrap_or(rest);
-    let (host, id) = path.split_once('/')?;
-    if !host.eq_ignore_ascii_case("session") {
-        return None;
-    }
-    let valid = id.len() <= MAX_SESSION_ID_LENGTH
-        && !id.contains("..")
-        && id.strip_prefix("ses").is_some_and(|tail| {
-            !tail.is_empty()
-                && tail.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        });
-    valid.then(|| id.to_owned())
-}
-
 /// The folder (and `new-session`'s prompt) a project link on the app's scheme `own` names:
 /// `open-project?directory=`, `new-session?directory=&prompt=`, or the older `open?project=`.
 pub(super) fn project(url: &str, own: &str) -> Option<(String, Option<String>)> {
@@ -129,6 +105,33 @@ pub(super) fn console_return(url: &str, own: &str) -> Option<String> {
     }
     let id = query.split('&').find_map(|pair| pair.strip_prefix("window=")).map(unpercent)?;
     (!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)).then_some(id)
+}
+
+/// Whether a notification click id is a single non-empty, non-traversal identifier without path
+/// separators, percent-encoded separators/dots/NUL, or control characters (including NUL).
+pub(super) fn is_valid_notification_id(id: &str) -> bool {
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.contains(['/', '\\', '\0'])
+        || id.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let b = id.as_bytes();
+    let mut i = 0;
+    while i + 2 < b.len() {
+        if b[i] == b'%'
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            && matches!(v, b'/' | b'\\' | b'.' | b'\0')
+        {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// A query value: `%XX` escapes and `+` for a space, as `URLSearchParams` reads it.

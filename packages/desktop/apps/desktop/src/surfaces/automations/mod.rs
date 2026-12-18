@@ -1,34 +1,38 @@
 //! Automations screen (packages/app/src/automations/, opencode#66393 + #66635 + #66899).
 //!
 //! Shows where automations run (folder, project) and which session they wake, with
-//! run now/pause/resume/delete controls, session links, and New automation draft creation.
+//! run now/pause/resume/edit/delete controls, session links, and New automation draft creation.
 
 #![forbid(unsafe_code)]
 
+mod adapter;
 mod delete_dialog;
 mod detail;
+mod edit;
 mod fold;
 pub mod format;
+pub mod host;
 mod list;
 mod parts;
-pub mod pill;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod samples;
 pub mod source;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-mod story;
+pub(super) mod story;
 pub mod view;
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::servers::ServerKey;
 use rune::{Icon, TextEdit, Tx};
 
-use crate::{App, Route};
-
+pub use adapter::AutomationsFeature;
+#[cfg(any(target_arch = "wasm32", feature = "stories"))]
+pub(crate) use adapter::AUTOMATIONS;
+pub use host::{AutomationsHost, ListedServer, PollInputs, SharedCommand};
 use source::{BgResult, MutatePhase, Operation, ServerState};
 
 pub const DELETE_OVERLAY_ID: &str = "automations.delete";
@@ -62,6 +66,8 @@ pub struct State {
     pub folds: fold::Folds,
     pub mutate: MutatePhase,
     pub delete_modal: DeleteModal,
+    edit: edit::Edit,
+    edit_fields: edit::Fields,
     pub results: Arc<Mutex<Vec<BgResult>>>,
     /// Lock-free flag set after pushing into `results` so idle polls skip locking the mutex.
     pub has_results: Arc<AtomicBool>,
@@ -70,6 +76,26 @@ pub struct State {
     pub wake: std::cell::Cell<source::PollWake>,
     /// Last checked input version stamp gating open and background Automations polling.
     pub poll_stamp: std::cell::Cell<Option<source::PollStamp>>,
+    /// Monotonic revision bumped whenever `servers` keys or any server's `rows` change so the
+    /// projected entries cache stays warm across query, selection, fold, and poll-phase updates.
+    rows_version: u64,
+    /// Per-window cached projected entries and `multi_project` flag (interior mutability avoids
+    /// dirtying the tracked slot when reading inside a view).
+    entries_cache: std::cell::RefCell<Option<source::EntriesCache>>,
+}
+
+impl State {
+    #[inline]
+    fn note_rows_changed(&mut self) {
+        self.rows_version = self.rows_version.wrapping_add(1);
+    }
+
+    #[inline]
+    fn clear_entries_cache(&self) {
+        if let Ok(mut cache) = self.entries_cache.try_borrow_mut() {
+            *cache = None;
+        }
+    }
 }
 
 impl Default for State {
@@ -83,23 +109,25 @@ impl Default for State {
             folds: fold::Folds::default(),
             mutate: MutatePhase::Idle,
             delete_modal: DeleteModal::Closed,
+            edit: edit::Edit::Closed,
+            edit_fields: edit::Fields::default(),
             results: Arc::new(Mutex::new(Vec::new())),
             has_results: Arc::new(AtomicBool::new(false)),
             wake: std::cell::Cell::new(source::PollWake::Idle),
             poll_stamp: std::cell::Cell::new(None),
+            rows_version: 0,
+            entries_cache: std::cell::RefCell::new(None),
         }
     }
 }
 
-pub(crate) static AUTOMATIONS: Slot<State> = Slot::new();
-
 /// Navigates to /automations or back to the prior tab / Home when already there
 /// (shell/tabs/tabs.tsx:872-892).
-pub fn toggle(s: &mut App, tx: &mut Tx) {
+pub fn toggle(s: &mut dyn AutomationsHost, tx: &mut Tx) {
     s.close_settings();
-    if *s.route == Route::Automations {
-        if let Some(uid) = s.gestures.home_return_tab.take()
-            && s.tabs.iter().any(|tab| tab.uid() == uid && s.tab_visible(tab))
+    if s.is_automations_route() {
+        if let Some(uid) = s.take_home_return_tab()
+            && s.is_tab_visible(&uid)
         {
             s.select_tab(&uid, tx);
             return;
@@ -108,28 +136,45 @@ pub fn toggle(s: &mut App, tx: &mut Tx) {
         return;
     }
     if let Some(cur) = s.current_tab() {
-        *s.gestures.home_return_tab = Some(cur);
+        s.set_home_return_tab(Some(cur));
     }
-    *s.route = Route::Automations;
+    s.enter_automations_route();
     tx.instant();
 }
 
 /// Opens /automations directly (used by Home's utility nav, home/route.tsx:44).
-pub fn open(s: &mut App, tx: &mut Tx) {
+pub fn open(s: &mut dyn AutomationsHost, tx: &mut Tx) {
     s.close_settings();
     if let Some(cur) = s.current_tab() {
-        *s.gestures.home_return_tab = Some(cur);
+        s.set_home_return_tab(Some(cur));
     }
-    *s.route = Route::Automations;
+    s.enter_automations_route();
     tx.instant();
 }
 
-/// Opens the session referenced by an automation (model.ts:openSession).
-pub fn open_session(s: &mut App, server: &ServerKey, session_id: &str, tx: &mut Tx) {
-    if *server != *crate::servers::runtime::active(s) {
-        crate::servers::runtime::switch(s, server);
+/// Opens /automations on automation `id` (Session details' Automations list), the active
+/// server's first; an empty `id` opens the page as it was.
+pub fn open_by_id(s: &mut dyn AutomationsHost, id: &str, tx: &mut Tx) {
+    if !id.is_empty() {
+        let active = s.active_server().clone();
+        let state = s.automations();
+        let has = |srv: &ServerState| srv.rows.iter().any(|r| r.id == id);
+        let server = if state.servers.get(&active).is_some_and(has) {
+            active
+        } else {
+            state.servers.iter().find(|(_, srv)| has(srv)).map_or(active, |(k, _)| k.clone())
+        };
+        s.automations_mut().selected = Some(source::entry_key(&server, id));
     }
-    s.open(session_id, tx);
+    open(s, tx);
+}
+
+/// Opens the session referenced by an automation (model.ts:openSession).
+pub fn open_session(s: &mut dyn AutomationsHost, server: &ServerKey, session_id: &str, tx: &mut Tx) {
+    if server != s.active_server() {
+        s.switch_server(server);
+    }
+    s.open_session(session_id, tx);
 }
 
 const MAX_FIX_OUTPUT: usize = 2000;
@@ -137,31 +182,31 @@ const MAX_FIX_OUTPUT: usize = 2000;
 /// Opens a new draft tab placed in the automation target's server & directory, pre-filled with
 /// `/automation <placeholder>` and selecting the placeholder so typing replaces it immediately
 /// (`packages/app/src/automations/model.ts:160-170`, `opencode#67373`).
-pub fn open_new_automation(s: &mut App, prompt: Option<&str>, tx: &mut Tx) {
+pub fn open_new_automation(s: &mut dyn AutomationsHost, prompt: Option<&str>, tx: &mut Tx) {
     let all = source::entries(s);
     let filtered = source::filtered_entries(s, &all);
     let selected = source::selected_entry(s, &filtered);
-    let Some((server, directory)) = source::draft_target(s, selected) else { return };
-    if server != *crate::servers::runtime::active(s) {
-        crate::servers::runtime::switch(s, &server);
+    let Some((server, directory)) = source::draft_target(s, selected.map(Rc::as_ref)) else { return };
+    if server != *s.active_server() {
+        s.switch_server(&server);
     }
-    s.new_session_in(&directory, tx);
-    crate::new_worktree::forget_new_worktree(s);
+    s.start_draft_in(&directory, tx);
     let prefix = "/automation ";
     let placeholder = prompt.unwrap_or_else(|| opencode_i18n::t!("automations.placeholder"));
     let text = if placeholder.starts_with(prefix) { placeholder.to_owned() } else { format!("{prefix}{placeholder}") };
     let start = prefix.len().min(text.len());
     let end = text.len();
-    s.composer.text = text;
-    s.composer.anchor = start;
-    s.composer.focus = end;
-    s.composer.focused = true;
+    let composer = s.composer_mut();
+    composer.text = text;
+    composer.anchor = start;
+    composer.focus = end;
+    composer.focused = true;
     tx.focus("prompt", false);
 }
 
 /// Opens a new draft tab in `entry`'s server & directory pre-filled with a prompt to fix the
 /// failing automation (`packages/app/src/automations/model.ts:171-181`, `opencode#67373`).
-pub fn fix_in_session(s: &mut App, entry: &source::Entry, tx: &mut Tx) {
+pub fn fix_in_session(s: &mut dyn AutomationsHost, entry: &source::Entry, tx: &mut Tx) {
     let row = &entry.row;
     let output = row.last_output.as_deref().map(str::trim).filter(|o| !o.is_empty());
     let prompt = match output {
@@ -176,108 +221,46 @@ pub fn fix_in_session(s: &mut App, entry: &source::Entry, tx: &mut Tx) {
         }
         None => opencode_i18n::t!("automations.fixPrompt", name = row.name, id = row.id),
     };
-    if entry.server != *crate::servers::runtime::active(s) {
-        crate::servers::runtime::switch(s, &entry.server);
+    if entry.server != *s.active_server() {
+        s.switch_server(&entry.server);
     }
-    s.new_session_in(&row.directory, tx);
-    crate::new_worktree::forget_new_worktree(s);
-    s.composer.text = prompt;
-    s.composer.anchor = s.composer.text.len();
-    s.composer.focus = s.composer.text.len();
-    s.composer.focused = true;
+    s.start_draft_in(&row.directory, tx);
+    let composer = s.composer_mut();
+    composer.text = prompt;
+    composer.anchor = composer.text.len();
+    composer.focus = composer.text.len();
+    composer.focused = true;
     tx.focus("prompt", false);
 }
 
-pub fn delete_modal_open(s: &App) -> bool {
-    !matches!(s.kernel.slots.get(&AUTOMATIONS).delete_modal, DeleteModal::Closed)
+pub fn edit_modal_open(s: &dyn AutomationsHost) -> bool {
+    matches!(s.automations().edit, edit::Edit::Open(_))
 }
 
-pub fn ask_delete(s: &mut App, key: String, server: ServerKey, id: String, name: String) {
-    s.kernel.slots.get_mut(&AUTOMATIONS).delete_modal = DeleteModal::Confirm { key, server, id, name };
+pub fn delete_modal_open(s: &dyn AutomationsHost) -> bool {
+    !matches!(s.automations().delete_modal, DeleteModal::Closed)
 }
 
-pub fn cancel_delete(s: &mut App, tx: &mut Tx) -> bool {
-    let open = !matches!(s.kernel.slots.get(&AUTOMATIONS).delete_modal, DeleteModal::Closed);
+pub fn ask_delete(s: &mut dyn AutomationsHost, key: String, server: ServerKey, id: String, name: String) {
+    s.automations_mut().delete_modal = DeleteModal::Confirm { key, server, id, name };
+}
+
+pub fn cancel_delete(s: &mut dyn AutomationsHost, tx: &mut Tx) -> bool {
+    let open = !matches!(s.automations().delete_modal, DeleteModal::Closed);
     if open {
-        s.kernel.slots.get_mut(&AUTOMATIONS).delete_modal = DeleteModal::Closed;
+        s.automations_mut().delete_modal = DeleteModal::Closed;
         tx.instant();
     }
     open
 }
 
-pub fn confirm_delete(s: &mut App, key: &str, server: &ServerKey, id: &str, tx: &mut Tx) {
-    let entry = source::entries(s).into_iter().find(|e| e.key == key && e.server == *server && e.row.id == id);
-    s.kernel.slots.get_mut(&AUTOMATIONS).delete_modal = DeleteModal::Closed;
+pub fn confirm_delete(s: &mut dyn AutomationsHost, key: &str, server: &ServerKey, id: &str, tx: &mut Tx) {
+    let entry = source::entries(s)
+        .iter()
+        .find(|e| e.key == key && e.server == *server && e.row.id == id)
+        .map(Rc::clone);
+    s.automations_mut().delete_modal = DeleteModal::Closed;
     if let Some(entry) = entry {
         source::mutate(s, &entry, Operation::Delete, tx);
-    }
-}
-
-pub struct AutomationsFeature;
-
-impl Feature<App> for AutomationsFeature {
-    fn id(&self) -> &'static str {
-        "feature.automations"
-    }
-
-    fn register(&self, builder: &mut KernelBuilder<App>) {
-        builder.register_slot(&AUTOMATIONS);
-        builder.add_command(
-            CommandEntry::<App>::from_key(
-                "automations.open",
-                opencode_i18n::key!("automations.title"),
-                crate::commands::order::AUTOMATIONS,
-                toggle,
-            )
-            .section("view"),
-        );
-        builder.register_overlay(
-            OverlayRegistration::<App>::new(DELETE_OVERLAY_ID)
-                .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    delete_dialog::view(s, p, cx)
-                })
-                .with_dismiss(|s, tx| { cancel_delete(s, tx); }),
-        );
-        builder.register_overlay(
-            OverlayRegistration::<App>::new(pill::OVERLAY_ID)
-                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    if let Route::Session { id, .. } = &*s.route
-                        && let Some(panel) = pill::panel(s, p, id)
-                    {
-                        let dismiss = rune::el()
-                            .key("automation-pill-dismiss")
-                            .absolute(0.0, 0.0)
-                            .w_full()
-                            .h_full()
-                            .transition(rune::Transition::none())
-                            .on_background_press(|s: &mut App, tx: &mut Tx| {
-                                tx.instant();
-                                pill::close(s);
-                            });
-                        vec![dismiss, panel]
-                    } else {
-                        Vec::new()
-                    }
-                })
-                .above("overlay.subagents"),
-        );
-        builder.register_escape_layer(
-            EscapeLayer::<App>::new(
-                "escape.automations_pill",
-                crate::overlays::escape_band::PAGE_POPOVER,
-                pill::shown,
-                |s, _, tx| {
-                    tx.instant();
-                    pill::close(s);
-                },
-            )
-            .after("escape.activity"),
-        );
-        builder.schedule(crate::tick::stage::REACT_SHELL, "automations.poll", |s, now, tx| {
-            let changed = source::poll(s, now, tx);
-            pill::sync(s) || changed
-        });
     }
 }

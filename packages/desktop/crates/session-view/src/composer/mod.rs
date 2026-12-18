@@ -7,13 +7,13 @@ mod field_menu;
 mod view;
 pub use opencode_runtime::composer_mode as mode;
 pub use opencode_ui::prompt_history as history;
-pub use view::{composer, composer_in, request_dock};
+pub use view::{composer, composer_in, composer_with_region, request_dock};
 
 use opencode_kit::client::PathAttachment;
 use opencode_kit::model::Attachment;
 use rune::{
     Color, El, KeyEvent, MotionIntent, Shadow, Spring, SpringPair, TextEdit, TextStyle,
-    Transition, Tx, col, el, icon, row, spacer, text,
+    Transition, Tx, col, el, icon, spacer,
 };
 use rune_theme_opencode::icons as ic;
 
@@ -45,6 +45,116 @@ pub fn launch_queued(from: &str, target: String, landed: rune::Live<f32>, tx: &m
     } else {
         tx.launch_gated(from, target, landed);
     }
+}
+
+fn plain_line(text: &str) -> bool {
+    text.len() <= 54 && !text.trim().is_empty() && !text.contains(['\r', '\n'])
+        && !crate::user_markdown::scan_str(text).is_active()
+        && opencode_kit::mention::session_tokens(text).is_empty()
+        && opencode_kit::mention::plain_session_ids(text).is_empty()
+}
+
+// Virtual rows may be unmounted, including a steer that has just moved into
+// the transcript. Measure plain words directly. A badge can display a title
+// of any width, so only trust the actual laid-out bubble for rich content.
+fn prior_width<S: TimelineHost>(s: &S, session: &str, local: &str, tx: &mut Tx) -> std::rc::Rc<std::cell::Cell<f32>> {
+    use opencode_kit::model::{Message, NoticeKind};
+    let widest = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let mut include = |id: &str, text: Option<&str>| {
+        if id == local || !widest.get().is_finite() { return; }
+        if crate::timeline::attachments::any(id) || !opencode_kit::model::user_comments(id).is_empty() {
+            widest.set(f32::INFINITY);
+            return;
+        }
+        if let Some(text) = text.filter(|v| plain_line(v))
+            && opencode_kit::mention::user_mentions(id).is_empty()
+        {
+            let w = crate::fold::one_line_bubble(text, crate::style::bubble_max() - 24.0);
+            widest.set(widest.get().max(w.unwrap_or(f32::INFINITY)));
+            return;
+        }
+        let width = widest.clone();
+        tx.read_layout(format!("u-{id}/bubble"), move |_: &mut S, rect, tx| {
+            tx.live_only();
+            let one_line = crate::style::bubble_font(true).line_px() + 16.5;
+            let w = rect.filter(|r| r[2] > 0.0 && r[3] > 0.0 && r[3] <= one_line)
+                .map_or(f32::INFINITY, |r| r[2]);
+            width.set(width.get().max(w));
+        });
+    };
+    if let Some(inbox) = s.inbox_for(session) {
+        for item in inbox.steering() {
+            if !item.files.is_empty() { widest.set(f32::INFINITY); break; }
+            include(&item.id, Some(&item.text));
+        }
+    }
+    let _ = s.with_transcript(session, |t| {
+        for msg in t.messages[..t.visible_len(s.session_revert(session))].iter().rev() {
+            // A job report can fold into the turn between two delivered
+            // prompts. Keep looking through it, without inflating cold text.
+            match msg {
+                Message::User { id, text } => include(id, text.as_live_str()),
+                Message::Notice(n) if !matches!(n.kind, NoticeKind::Idle(_)) => continue,
+                _ => break,
+            }
+        }
+    });
+    widest
+}
+
+/// Read the source and the actual Jump button (including localized pill styles)
+/// before the commit clears the editor. Both use window coordinates.
+pub fn land_steer<S: TimelineHost>(s: &mut S, session: &str, local: &str, text: &str, tx: &mut Tx) {
+    if s.ends().at_end(session) || !s.smooth_timeline() || !s.smooth_scroll() || s.reduced_motion()
+        || s.ends().recall.marks(session).has_activity_lane()
+        || !plain_line(text)
+    {
+        return land(s, session, local, "prompt", tx);
+    }
+    tx.animated();
+    tx.motion(opencode_ui::roll::SLIDE);
+    tx.follow_edge();
+    let scroll = format!("scroll-{session}");
+    let prior = prior_width(s, session, local, tx);
+    let words = text.to_owned();
+    let (session, local) = (session.to_owned(), local.to_owned());
+    let left = std::rc::Rc::new(std::cell::Cell::new(None));
+    let start = left.clone();
+    tx.read_presented("prompt", move |_: &mut S, drawn, tx| {
+        tx.live_only();
+        // Align the editor's 16 pt text inset with the bubble's 12 pt inset.
+        start.set(drawn.map(|(r, _)| r[0] + 4.0));
+    });
+    let edge = std::rc::Rc::new(std::cell::Cell::new(None));
+    let jump = edge.clone();
+    tx.read_presented("jump-latest", move |_: &mut S, drawn, tx| {
+        tx.live_only();
+        jump.set(drawn.filter(|(_, alpha)| *alpha > 0.0).map(|(r, _)| r[0]));
+    });
+    tx.read_layout(scroll.clone(), move |s: &mut S, rect, tx| {
+        let Some((r, w)) = rect.and_then(|r| {
+            let w = crate::fold::one_line_bubble(&words, crate::fold::text_width(r[2], false))?;
+            Some((r, w))
+        }) else {
+            return tx.scroll_to(scroll, 0.0, f32::MAX);
+        };
+        tx.scroll_to_glide(scroll, 0.0, f32::MAX, rune::ScrollGlide::new()
+            .spring(Spring::new(0.225, 0.0)).pre_jump(false));
+        let Some(x) = left.get() else { return };
+        // The launch bends toward the right. Keep its initial turn clear of Jump.
+        if opencode_i18n::direction() == opencode_i18n::Direction::Rtl
+            || rune::Direction::of(&words) == Some(rune::Direction::Rtl) { return; }
+        if let Some(button) = edge.get() {
+            if x + w + 8.0 > button { return; }
+        } else if s.ends().is_far_untracked(&session) { return; }
+        let row = crate::fold::row_width(r[2]);
+        let right = r[0] + (r[2] + row) * 0.5;
+        // A wider bubble even two rows back can cross the bend.
+        let travel = row.min(right - x) - w;
+        if travel > 0.0 && prior.get() <= travel * 0.72 {
+            tx.launch_rising("prompt", format!("u-{local}/bubble"), 106.0);
+        }
+    });
 }
 
 /// Follow the timeline to its end (packages/app/src/session/timeline/virtualizer.tsx).
@@ -129,40 +239,6 @@ pub fn is_stop_shortcut(ev: &KeyEvent) -> bool { crate::keymap::Bind::Stop.match
 /// `is_stop_shortcut`, following keyboard layout and physical-key fallback on non-Latin layouts
 /// (`packages/app/src/shell/commands/keymap.ts`, `opencode#66179`).
 pub fn is_stop_shortcut_tx(ev: &KeyEvent, tx: &Tx) -> bool { crate::keymap::Bind::Stop.matches_tx(ev, tx) }
-
-/// Ghost toolbar button around any label: `button-v2` ghost-muted at size normal
-/// (`button.css:41-44, 247-283`), 28 tall with 6 pt corners and 11 in from its start. The chevron
-/// (`editor.tsx:1108`, `-ms-0.5 -me-1` on the 6 pt gap) sits 4 after the label and 7 in from the
-/// end, in `icon-icon-muted` (`icon-icon-base` while `open`). Its keyboard ring sits 2 inside it
-/// (`editor.css:70-73`).
-pub fn ghost_with(p: &Pal, key: &str, label: El, chevron: bool, open: bool) -> El {
-    let room = chevron;
-    row()
-        .key(key)
-        .role("button")
-        .h(28.0)
-        .pl(11.0)
-        .pr(if room { 7.0 } else { 11.0 })
-        .gap(4.0)
-        .center_y()
-        .radius(6.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
-        .focus_inset(p)
-        .child(label)
-        .children(room.then(|| icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(if open { p.icon } else { p.icon_muted }).opacity_motion(crate::style::INSTANT)))
-}
-
-/// The `/` between a provider and its model (`slash.css`): the neighbouring text's size and
-/// the page's 440 (`var(--font-weight-normal)` is never set), `icon-icon-faint`, 6 pt of space
-/// to its ink on each side.
-pub fn slash(p: &Pal, gap: f32) -> El {
-    // The margins less the glyph's side bearings (`margin-inline: -0.25px -0.34px`).
-    text("/").font(SLASH).color(p.icon_faint).ml((gap - 0.5).max(0.0) - 0.25).mr((gap - 0.5).max(0.0) - 0.34)
-}
-
-const SLASH: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
 /// Default `+` attach button at the start of the toolbar (`⌘U`). The pickers start 4 after it
 /// (`ms-1`), the toolbar's 2 pt gap and its own 2.
@@ -258,7 +334,17 @@ pub trait ComposerHost: TimelineHost {
     fn composer_paste_attachment(&mut self, _attachment: Attachment) -> bool { false }
     /// Whether the currently selected model accepts inline image attachments.
     fn composer_accepts_images(&self) -> bool { true }
-    /// Surfaces a toast when a pasted image is rejected (size limit or non-vision model).
+    /// Stages pathless clipboard image bytes as an uploaded path attachment when the selected model
+    /// cannot read images inline; returning `None` falls back to [`Self::composer_paste_rejected`].
+    fn composer_stage_pasted_image(
+        &mut self,
+        _mime: &str,
+        _ext: &str,
+        _bytes: &[u8],
+    ) -> Option<attachments::PasteOutcome> {
+        None
+    }
+    /// Surfaces a toast when a pasted image is rejected (size limit, or non-vision host without staging).
     fn composer_paste_rejected(&mut self, _title: &str, _description: &str) {}
     /// Files pasted from the clipboard (Finder's ⌘C); true when the host attached them.
     fn composer_paste_files(&mut self, _files: &[std::path::PathBuf]) -> bool { false }
@@ -280,7 +366,14 @@ pub trait ComposerHost: TimelineHost {
     /// The key of the suggestion row the composer's popover highlights (`@`, `/`), which the
     /// prompt names as its active descendant while focus stays in it.
     fn composer_active_option(&self) -> Option<String> { None }
-    fn composer_placeholder(&self) -> String { opencode_i18n::t!("ui.promptInput.placeholder.normal", slash = "/", at = "@") }
+    /// The key of the currently open composer suggestion listbox (`"mentions"`, `"directory"`, or
+    /// `"commands"`) while focus belongs to the prompt, even when the popup has zero matches.
+    fn composer_active_popup(&self) -> Option<&'static str> {
+        None
+    }
+    fn composer_placeholder(&self) -> String {
+        opencode_i18n::t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
+    }
     /// Optional inline plugin ghost text `(text, kind)` (`"suggestion" | "hint" | "status"`),
     /// hidden while IME composing and rendered without shifting composer layout height.
     fn composer_ghost_text(&self) -> Option<(&str, &str)> { None }
@@ -320,7 +413,6 @@ pub trait ComposerHost: TimelineHost {
         Vec::new()
     }
     fn composer_before_editor(&self, _p: &Pal) -> Option<El> { None }
-    fn composer_below_toolbar(&self, _p: &Pal) -> Option<El> { None }
     /// The height the composer holds while previews of other sizes replace its draft (Desktop's
     /// history list keeps the height it opened over, `editor.tsx:249`).
     fn composer_held_height(&self) -> Option<f32> { None }

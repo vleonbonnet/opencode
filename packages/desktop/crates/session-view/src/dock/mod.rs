@@ -57,16 +57,9 @@ pub trait DockHost: ComposerHost {
     fn dock_auto_accept(&self, _session: &str) -> bool {
         false
     }
-    /// Whether questions answer from the composer (Desktop's Settings › Experimental ›
-    /// New question UI, `general.questionComposer`, `opencode#66825`) instead of Classic.
-    fn dock_question_composer(&self) -> bool {
-        false
-    }
-    /// The key that moves the question dock on, or submits it on the last question (Desktop's
-    /// Settings › General › Submit question answers with, `general.questionSubmitKey`).
-    fn dock_question_submit(&self) -> question::SubmitKey {
-        question::SubmitKey::Enter
-    }
+    /// Anchor the host's approval menu to the split button for this request.
+    fn dock_permission_menu(&self, id: &str, trigger: El) -> El;
+    fn dock_automation_schedule(&self, trigger: &opencode_kit::model::AutomationTrigger) -> String;
     /// Answers permission `id` with `decision` (`once`, `always`, `reject`).
     fn dock_reply_permission(&mut self, id: &str, decision: &str);
     /// Sends form `id`'s answer (`Dock::answer`).
@@ -93,19 +86,68 @@ pub trait DockHost: ComposerHost {
     fn dock_shortcut(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
         false
     }
+    /// Active server key for the viewed session, when the host can switch between servers.
+    fn dock_server(&self) -> Option<&str> {
+        None
+    }
     /// The height of the pane the dock sits in, which a long question keeps to part of.
     fn dock_pane_h(&self) -> Option<f32> {
         ["story-session", "panel"].into_iter().find_map(|k| rune::memo::layout_with(k, |r| r[3]))
     }
 }
 
-/// The composer's face while a request waits: the question's form, else the permission.
-pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    question::face(s, p).or_else(|| secret::face(s, p)).or_else(|| permission::face(s, p))
+/// Which dock face variant owns a [`RenderedDock`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DockKind {
+    Question,
+    Secret,
+    Permission,
 }
 
-/// Whether the face draws its own surfaces instead of the composer's card: both the Classic and
-/// composer-integrated question docks (`opencode#66825`) and the permission dock draw their own cards.
+/// Request currently rendered by the window's dock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RenderedDock {
+    pub kind: DockKind,
+    pub bound: std::rc::Rc<BoundRequest>,
+}
+
+/// Identity of the rendered dock request, captured by handlers so a stale callback from another
+/// session, server, or request cannot act on the currently active request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BoundRequest {
+    pub server: Option<String>,
+    pub active_session: Option<String>,
+    pub id: String,
+    pub session: String,
+}
+
+impl BoundRequest {
+    pub(crate) fn capture<S: DockHost>(s: &S, id: &str, session: &str) -> std::rc::Rc<Self> {
+        std::rc::Rc::new(Self {
+            server: s.dock_server().map(str::to_owned),
+            active_session: s.active_session_id().map(str::to_owned),
+            id: id.to_owned(),
+            session: session.to_owned(),
+        })
+    }
+
+    pub(crate) fn matches_context<S: DockHost>(&self, s: &S) -> bool {
+        s.dock_server() == self.server.as_deref()
+            && s.active_session_id().is_some_and(|a| Some(a) == self.active_session.as_deref())
+    }
+}
+
+/// The composer's face while a request waits: the question's form, else the permission.
+pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
+    let shown = question::face(s, p).or_else(|| secret::face(s, p)).or_else(|| permission::face(s, p));
+    if shown.is_none() {
+        s.dock().clear_rendered();
+    }
+    shown
+}
+
+/// Whether the face draws its own surfaces instead of the composer's card: the composer-integrated
+/// question dock (`opencode#66825`) and the permission dock draw their own cards.
 pub fn bare<S: DockHost>(s: &S) -> bool {
     question::id(s).is_some() || secret::id(s).is_some() || permission::asked(s).is_some()
 }
@@ -126,6 +168,7 @@ pub fn morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
     tx.motion_curve(knobs::morph(s.knobs()));
     tx.follow_edge();
     if shown(s).is_none() {
+        s.dock().clear_rendered();
         if s.dock_refocus() {
             s.composer_edit_mut().focused = true;
         }
@@ -150,11 +193,9 @@ pub fn face_transition(k: &rune_knobs::Knobs) -> Transition {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Variant {
     Ghost,
-    /// A ghost button in a question's footer, which mutes it (`question-footer > ghost`).
-    GhostMuted,
     Neutral,
     Submit,
-    /// `contrast`: the Classic question's Submit, on `bg-contrast` rather than Submit's
+    /// `contrast`: a contrast-filled Submit, on `bg-contrast` rather than Submit's
     /// `bg-icon-button-contrast` (the two differ in dark).
     Contrast,
 }
@@ -163,7 +204,6 @@ pub enum Variant {
 pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&str>, live: bool) -> El {
     let (fill, fg) = match variant {
         Variant::Ghost => (Color::TRANSPARENT, p.text),
-        Variant::GhostMuted => (Color::TRANSPARENT, p.muted),
         // Dark's neutral fill is translucent (`alpha-light-6`), and the theme flattens it over
         // `bg-base`; the docks it sits on are `layer-01`, so it's laid over that instead.
         Variant::Neutral if p.dark && p.theme == 0 => (flat(Color::WHITE.alpha(0.06), p.layer1), p.text),
@@ -191,11 +231,11 @@ pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&s
     let (hover, pressed) = match variant {
         Variant::Submit if p.dark => (Color::BLACK.alpha(0x14 as f32 / 255.0), p.v2.contrast_pressed),
         Variant::Submit | Variant::Contrast => (p.v2.contrast_hover, p.v2.contrast_pressed),
-        Variant::Ghost | Variant::GhostMuted | Variant::Neutral => (p.hover, p.pressed),
+        Variant::Ghost | Variant::Neutral => (p.hover, p.pressed),
     };
     b = if live { b.focus_default(p).hover(hover).press(pressed) } else { b.opacity(dim).disabled(true).focusable(false).hit().cursor(rune::Cursor::NotAllowed) };
     match variant {
-        Variant::Ghost | Variant::GhostMuted => {}
+        Variant::Ghost => {}
         Variant::Neutral => b = b.elevate(opencode_ui::toast::neutral_lift(p)),
         // `--v2-elevation-button-contrast` under the top-lit highlight (`--submit-highlight`,
         // brighter on dark's light Submit fill).

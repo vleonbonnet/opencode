@@ -11,8 +11,8 @@ use crate::{TimelineHost, palette::Pal};
 use super::{RowContent, RowSpec};
 
 pub(super) use text_scan::{
-    FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE,
-    FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, with_reply, text_scan, text_scan_prefix, text_scan_prose,
+    FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE,
+    FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, thought_facts, with_reply, text_scan, text_scan_prefix, text_scan_prose,
 };
 
 /// Minimum column width (pt) below which cold estimation bails out rather than clamping upward.
@@ -33,31 +33,26 @@ const USER_PAD_Y: f32 = 12.0;
 const USER_FOLDED_CAP: f32 = (crate::fold::SHOW as f32) * USER_LINE_H + 20.0;
 
 #[derive(Clone, Copy)]
-pub(super) struct LayoutInfo { pub(super) hash: u64, pub(super) col_w: Option<f32> }
+pub(super) struct LayoutInfo { pub(super) hash: u64, pub(super) widthless: u64, pub(super) col_w: Option<f32> }
 
-/// Clamp to the reading column; narrower panes round to 4 pt buckets, invalid widths to zero.
+/// Clamp to the reading column; narrower panes floor to 4 pt buckets, invalid widths to zero.
 fn col_bucket(r: [f32; 4]) -> u32 {
     let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
     if !r[2].is_finite() || !max_w.is_finite() || !sides.is_finite() || max_w <= 0.0 { return 0; }
     let raw = r[2] - sides;
     if raw <= 0.0 { return 0; }
     if opencode_ui::readability::table_width() != opencode_ui::readability::TableWidth::Column {
-        return (raw / 4.0).round().max(1.0) as u32;
+        return if raw >= max_w && (raw / 4.0).floor() * 4.0 <= max_w { u32::MAX } else { (raw / 4.0).floor() as u32 };
     }
     let w = raw.min(max_w);
-    if w >= max_w { u32::MAX } else { (w / 4.0).round() as u32 }
+    if w >= max_w { u32::MAX } else { (w / 4.0).floor() as u32 }
 }
 
-/// Exact clamped column width bits for wrap-sensitive `Calls::Files` height-shape checks.
-pub(super) fn exact_col_w<S: TimelineHost>(s: &S) -> Option<u32> {
-    let bits = |r: [f32; 4]| {
-        let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
-        if !r[2].is_finite() || !max_w.is_finite() || !sides.is_finite() || max_w <= 0.0 { return 0; }
-        let raw = (r[2] - sides).max(0.0);
-        if raw >= max_w { u32::MAX } else { raw.to_bits() }
-    };
-    rune::memo::layout_with("timeline-estimate-width", bits).or_else(|| rune::memo::layout_with("timeline", bits))
-        .or_else(|| s.timeline_frame().and_then(|f| rune::memo::layout_with(f, bits)))
+/// 4 pt bucketed column width for wrap-sensitive `Calls::Files` height-shape checks.
+pub(super) fn files_col_bucket<S: TimelineHost>(s: &S) -> Option<u32> {
+    rune::memo::layout_with("timeline-estimate-width", col_bucket)
+        .or_else(|| rune::memo::layout_with("timeline", col_bucket))
+        .or_else(|| s.timeline_frame().and_then(|f| rune::memo::layout_with(f, col_bucket)))
 }
 
 /// Upper bucket edge keeps settled wrap estimates conservative; skip sub-160 pt columns.
@@ -67,8 +62,8 @@ fn col_width_from_bucket(bucket: Option<u32>, max_w: f32) -> Option<f32> {
         // Unmeasured first cold paint: every row is capped at `max_w` (`wrap.rs`).
         None | Some(u32::MAX) => max_w,
         Some(0) => return None,
-        // Add half a 4 pt bucket so reconstructed width is always `>= actual_w`.
-        Some(b) => ((b as f32) * 4.0 + 2.0).min(max_w),
+        // Add a full 4 pt bucket so reconstructed width is always `>= actual_w`.
+        Some(b) => ((b as f32) * 4.0 + 4.0).min(max_w),
     };
     (w.is_finite() && w >= MIN_ESTIMATE_COL_W).then_some(w)
 }
@@ -83,12 +78,13 @@ pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> Layou
         .or_else(|| rune::memo::layout_with(s.timeline_frame().unwrap_or(scroll_key), col_bucket));
     let mut h = DefaultHasher::new();
     (
-        s.transcript_source_id(),
-        [s.content_width().to_bits(), max_w.to_bits(), sides.to_bits(), crate::scroller::device_scale().to_bits()],
-        (held.is_some(), bucket), p.generation, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
+        s.transcript_source_id(), crate::scroller::device_scale().to_bits(),
+        p.generation, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
         s.timeline_detail(), [s.wrap_code_blocks(), s.timeline_tiles()],
     ).hash(&mut h);
-    LayoutInfo { hash: h.finish(), col_w: col_width_from_bucket(bucket, max_w) }
+    let widthless = h.finish();
+    ([s.content_width().to_bits(), max_w.to_bits(), sides.to_bits()], held.is_some(), bucket).hash(&mut h);
+    LayoutInfo { hash: h.finish(), widthless, col_w: col_width_from_bucket(bucket, max_w) }
 }
 
 thread_local! {
@@ -143,7 +139,7 @@ pub(super) fn math_row_version_tracked(key: &str) -> u64 {
 /// before that span and new turn boundaries advance `Projection::heights_generation`.
 ///
 /// Includes per-session stamps for untracked `TimelineHost` accessors (`expanded`, `working_state`,
-/// `line_hold`, `code_wrap_overrides`) so warm `RecentVirtuals` height scans stay reactive without
+/// `line_hold`, `code_wrap_session_stamp`) so warm `RecentVirtuals` height scans stay reactive without
 /// subscribing to global `Tracked` cells across unrelated tabs.
 pub(super) fn heights_version<S: TimelineHost>(
     s: &S,
@@ -160,7 +156,7 @@ pub(super) fn heights_version<S: TimelineHost>(
         (layout, marks.resting_stamp(), [crate::style::narrow(), s.fold_user_messages(), s.assistive()]),
         (opencode_kit::model::prompt_extras_generation(), crate::diagram::shown_id(), rune_kit::mermaid::web_ready_generation()),
         (media.markdown.version(), media.videos.version(), math_version(), rune::text::font_epoch(), s.session_directory(session)),
-        (s.expanded().session_stamp(session), s.working_state().settling_activity(session).is_some(), s.line_hold().session_stamp(session), s.code_wrap_overrides().filter(|m| !m.is_empty()).map_or(0u64, |m| m.iter().fold(m.len() as u64, |a, p| { let mut x = DefaultHasher::new(); p.hash(&mut x); a.wrapping_add(x.finish()) }))),
+        (s.expanded().session_stamp(session), s.working_state().settling_activity(session).is_some(), s.line_hold().session_stamp(session), s.code_wrap_session_stamp(session)),
         s.transcript_media().then(|| s.reply_media_version(session)),
     )
         .hash(&mut h);
@@ -200,16 +196,16 @@ pub(super) fn is_turn_text_settling<S: TimelineHost>(s: &S, session: &str, row_k
     s.working_state().is_settling_row_key(session, row_key)
 }
 
-pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64) -> Option<u64> {
+pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: LayoutInfo) -> Option<u64> {
     shape_inner(s, t, r, layout, false)
 }
 
 /// Prefix edits have their own revision; pause reveal/working reads to keep the suffix cache hot.
-pub(super) fn prefix_shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64) -> Option<u64> {
+pub(super) fn prefix_shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: LayoutInfo) -> Option<u64> {
     shape_inner(s, t, r, layout, true)
 }
 
-fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64, prefix: bool) -> Option<u64> {
+fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: LayoutInfo, prefix: bool) -> Option<u64> {
     if let RowContent::User { message, above, below, top } = &r.content {
         let Message::User { id, text, .. } = t.messages.get(*message)? else { return None };
         if s.user_glow_at(id).is_some()
@@ -228,8 +224,6 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         let fold_user = s.fold_user_messages();
         let user_md = crate::user_markdown::enabled();
         let quotes = quote_open_stamp(expanded, id)?;
-        // `fold::is_past` only selects the click-to-collapse scroll anchor (`fold::toggle`),
-        // never rendered height; `row_build` still keys its row memo on it.
         let (viewport, md_shape) = if fold_user || user_md {
             let scan = crate::user_markdown::scan_prose(text);
             let viewport = if fold_user && crate::fold::needs_viewport_scan(scan, text.len()) {
@@ -240,7 +234,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
             let md_shape = (user_md && scan.has_markdown()).then(|| {
                 let math_v = if scan.has_math() { record_math_read(); rune_kit::math::version(&r.key) } else { 0 };
                 let hidden = (scan.has_mermaid() && s.diagrams().is_open()).then(|| text.with_str(|b| s.diagrams().hidden_in(b))).flatten();
-                (super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key), hidden, scan.has_mermaid().then(rune_kit::mermaid::web_ready_generation), s.media_store().markdown.version(), math_v)
+                (s.code_wrap_row_info(&r.key).0, hidden, scan.has_mermaid().then(rune_kit::mermaid::web_ready_generation), s.media_store().markdown.version(), math_v)
             });
             (viewport, md_shape)
         } else {
@@ -248,7 +242,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         };
         let mut h = DefaultHasher::new();
         (
-            layout, &t.session, &r.key, id.as_str(), text,
+            layout.hash, &t.session, &r.key, id.as_str(), text,
             [*above, *below, fold_user, open, s.assistive()],
             [top.to_bits(), viewport.to_bits()],
             quotes, s.user_status_version(id), md_shape,
@@ -271,16 +265,22 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
             || super::group_hash::steps_has_shutting_disclosure(expanded, &t.session, &steps)
         { return None; }
         let mut h = DefaultHasher::new();
+        let mut script_step = None;
         if let Some(sl) = eff_script {
             let st = sl.step(slice, script_diffs)?;
             let tp = st.tool_ref()?;
             if *tp.status != opencode_kit::model::ToolStatus::Completed || expanded.any_shutting_parts("tool:", tp.id, "") { return None; }
             (tp.id, tp.summary().metadata_hash, tp.summary().input.input_hash, expanded.stamp_parts("tool:", tp.id, "")).hash(&mut h);
+            script_step = Some(st);
         }
-        let col_w = exact_col_w(s);
-        ((layout, col_w, rune::text::font_epoch(), &t.session, &r.key, *start, pt.to_bits()),
-            (*after_changes, eff_script, group.as_ref(), script_diffs, flatten_cm, s.session_directory(&t.session),
-            super::group_hash::steps_disclosure_stamp(expanded, &t.session, &steps))).hash(&mut h);
+        let disc = super::group_hash::steps_disclosure_stamp(expanded, &t.session, &steps);
+        let session_dir = s.session_directory(&t.session);
+        let wraps = super::stamp_cache::files_steps_wrap(
+            &steps, script_step.as_ref(), expanded, s.timeline_detail().expanded(crate::detail::Category::Edit), session_dir,
+        );
+        let (layout_h, col_w) = if wraps { (layout.hash, files_col_bucket(s)) } else { (layout.widthless, None) };
+        ((layout_h, col_w, rune::text::font_epoch(), &t.session, &r.key, *start, pt.to_bits()),
+            (*after_changes, eff_script, group.as_ref(), script_diffs, flatten_cm, session_dir, disc)).hash(&mut h);
         for st in &steps {
             if let Some(tp) = st.tool_ref() { (tp.summary().metadata_hash, tp.summary().input.input_hash).hash(&mut h); }
             else if let crate::turns::Step::Change { file, payload, .. } = st {
@@ -302,10 +302,10 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
     let mut h = DefaultHasher::new();
     let hidden_diagram = scan.has(FLAG_FENCE).then(|| body.with_str(|b| s.diagrams().hidden_in(b))).flatten();
     let mermaid_gen = scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation);
-    (layout, &t.session, &r.key, &a.id, part, scan.hash, body.len(), pt.to_bits(),
+    (layout.hash, &t.session, &r.key, &a.id, part, scan.hash, body.len(), pt.to_bits(),
         hidden_diagram, mermaid_gen, s.expanded().stamp(&r.key)).hash(&mut h);
     // Same row-local keys as the Markdown element memo, without sorting/copying strings.
-    super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key).hash(&mut h);
+    s.code_wrap_row_info(&r.key).0.hash(&mut h);
     // Async media/math can resize text without a transcript edit.
     let math_ver = if scan.has(FLAG_MATH) {
         record_math_read();
@@ -315,7 +315,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
     };
     (s.media_store().markdown.version(), s.media_store().videos.version(), math_ver).hash(&mut h);
     // A clip's tile shows once its file is known to be there, which makes its row taller.
-    (scan.has(FLAG_TICK) && s.transcript_media()).then(|| s.reply_media_version(&t.session)).hash(&mut h);
+    (s.transcript_media() && (body.may_have_inline_media() || s.reply_index(&t.session).is_some_and(|i| i.contains(&a.id)))).then(|| s.reply_media_version(&t.session)).hash(&mut h);
     Some(h.finish())
 }
 
@@ -345,12 +345,6 @@ pub(super) fn cache_bytes() -> usize {
     text_scan::cache_bytes().saturating_add(summary::cache_bytes()).saturating_add(super::user_markdown::cache_bytes()).saturating_add(crate::fold::cache_bytes())
 }
 
-fn has_unwrap_override<S: TimelineHost>(s: &S, row_key: &str) -> bool {
-    s.code_wrap_overrides().filter(|m| !m.is_empty()).is_some_and(|m| m.iter().any(|(k, &w)| {
-        !w && k.strip_prefix(row_key).is_some_and(|r| r.starts_with(':') || r.starts_with("-md-") || r.starts_with("-v-"))
-    }))
-}
-
 /// Conservative unmeasured-only lower-bound row height estimate for `El::virtual_row_estimates`.
 /// Only estimates `User` prompts and settled `TurnText` rows; collapsible/media rows return `None`.
 /// Caller (`timeline/mod.rs`) holds `rune::tracked::Paused` around this call.
@@ -370,11 +364,21 @@ pub(super) fn estimate<S: TimelineHost>(
             if body.is_empty() || crate::disclosure::is_shutting(s, &r.key) { return None; }
             let hold = s.line_hold();
             if !hold.is_empty() && hold.paced(&t.session, &a.id, *part).is_some() { return None; }
-            let effective_wrap = wrap_code && !has_unwrap_override(s, &r.key);
+            let effective_wrap = wrap_code && !s.code_wrap_row_info(&r.key).1;
             let col_w_tenths = (col_w * 10.0).ceil() as usize;
             (col_w_tenths > 0).then(|| summary::cached_markdown_estimate(a.part_gen(*part), body, col_w_tenths, effective_wrap)).flatten()
         }
         RowContent::Turn { start, detail, .. } if !r.streaming && !detail.live => {
+            if detail.has_mcp_app && s.mcp_apps_enabled(&t.session) {
+                let locs: &[crate::turns::Loc] = match &detail.kind {
+                    super::TurnRowKind::Calls { group, .. } => group,
+                    super::TurnRowKind::Group { group, .. } => group,
+                    _ => return None,
+                };
+                let steps = super::group_hash::steps_from_locs(locs, t.messages.get(*start..)?, s.full_codemode(&t.session))?;
+                let height = crate::turns::heights::app_height(s, &t.session, &steps);
+                return (height > 0.0).then_some(height + 28.0).and_then(finalize_estimate);
+            }
             let super::TurnRowKind::Calls { kind: crate::turns::Calls::Files, group, .. } = &detail.kind else { return None };
             let last = group.last()?;
             let slice = t.messages.get(*start..(*start + last.entry as usize + 1).min(t.messages.len()))?;

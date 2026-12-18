@@ -8,7 +8,8 @@ export * as SessionPendingInteraction from "./pending-interaction.js"
 //
 // A call waiting on a permission request is not run again: a tool may act before it asks (image generation saves the
 // image it already paid for; a Code Mode program asks from the middle of its work), so running it from the start could
-// repeat that work. Such a call fails with a message that tells the model to call the tool again, which asks again.
+// repeat that work. Such a call fails with upstream's `Permission.CancelledError`, which tells the model the Location
+// shut down, and the Session continues on the next Location.
 
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { and, desc, eq } from "drizzle-orm"
@@ -20,6 +21,7 @@ import { LocationLifecycle } from "../../location-lifecycle.js"
 import { Permission } from "../../permission.js"
 import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
+import { ToolOutputError } from "../../tool-output-error.js"
 import { QuestionTool } from "../../tool/plugin/question.js"
 import { ToolUserStop } from "../../tool/user-stop.js"
 import { SessionContext } from "../context.js"
@@ -30,15 +32,11 @@ import { SessionSchema } from "../schema.js"
 import { SessionMessageTable } from "../sql.js"
 import { toSessionError } from "../to-session-error.js"
 
-/** How a call that waited on a permission request fails when its Location closes before the user replies. */
-export const UNANSWERED_PERMISSION =
-  "The permission request for this call was not answered: OpenCode restarted or reloaded before the user replied, so the call stopped at the request. Call the tool again if you still need it; the user will be asked again."
-
 type Interruption = "user" | "shutdown" | undefined
 
 /**
  * Whether EXIT ended a question call only because OpenCode stopped: its Location closed, which cancels every form and
- * rejects every permission request, or a shutdown interrupted it. A user's stop or dismissal settles the call as before.
+ * every permission request, or a shutdown interrupted it. A user's stop or dismissal settles the call as before.
  */
 const stoppedByOpenCode = (exit: Exit.Exit<unknown, unknown>, interruption: Interruption, closed: boolean) => {
   if (Exit.isSuccess(exit) || interruption === "user") return false
@@ -48,7 +46,7 @@ const stoppedByOpenCode = (exit: Exit.Exit<unknown, unknown>, interruption: Inte
     exit.cause.reasons.some(
       (reason) =>
         Cause.isFailReason(reason) &&
-        (reason.error instanceof QuestionTool.CancelledError || reason.error instanceof Permission.DeclinedError),
+        (reason.error instanceof QuestionTool.CancelledError || reason.error instanceof Permission.CancelledError),
     )
   )
 }
@@ -103,7 +101,7 @@ export const make = Effect.gen(function* () {
 
     const settle = Effect.fnUntraced(function* (
       part: (typeof calls)[number],
-      exit: Exit.Exit<Tool.NormalizedResult, Tool.Error | ToolUserStop.Error>,
+      exit: Exit.Exit<Tool.NormalizedResult, Tool.Error | ToolUserStop.Interaction>,
     ) {
       const base = { sessionID: input.sessionID, assistantMessageID: message.id, id: part.id }
       const executed = part.executed === true
@@ -143,7 +141,7 @@ export const make = Effect.gen(function* () {
       )[0]
       const error = Cause.hasInterruptsOnly(exit.cause)
         ? { type: "aborted", message: "Tool execution interrupted" }
-        : yield* toolOutput.truncateError(toSessionError(failure ?? Cause.squash(exit.cause)))
+        : yield* ToolOutputError.bound(toolOutput, toSessionError(failure ?? Cause.squash(exit.cause)))
       yield* bus.publish(SessionEvent.Tool.Failed, { ...base, error, executed })
       return "failed" as const
     })
@@ -161,7 +159,7 @@ export const make = Effect.gen(function* () {
                 messageID: message.id,
                 call: { type: "tool-call", id: part.id, name: part.name, input: part.state.input },
               })
-              .pipe(Effect.catchCauseFilter(ToolUserStop.fromCause, (stop) => Effect.fail(stop))),
+              .pipe(Effect.catchCauseFilter(ToolUserStop.interactionFromCause, (stop) => Effect.fail(stop))),
           ).pipe(
             Effect.exit,
             Effect.flatMap((exit) => settle(part, exit)),

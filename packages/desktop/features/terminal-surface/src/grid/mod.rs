@@ -31,7 +31,7 @@ pub use self::rows::{clear_idle_rows, trim_hidden_rows};
 pub(crate) use self::rows::{
     estimated_bytes as grid_rows_estimated_bytes, evict_expired_rows, evict_tab_rows,
     evict_tab_rows_if_hidden, has_cached_rows, is_tab_active_in_grid, is_tab_narrow_shown,
-    mark_tab_narrow_shown, scan_hidden_rows,
+    mark_tab_narrow_shown, only_cached_tab_is_shown, scan_hidden_rows,
 };
 use self::shell::{
     MarksIslandCfg, PaneLayout, PaneState, ScreenIslandCfg, ScrollbarIslandCfg,
@@ -306,6 +306,8 @@ fn prepare_viewport(
         tab_id: tab.id.clone(),
         cell_w: layout.cell_w,
         cell_h: layout.cell_h,
+        cw_px: layout.cw_px,
+        ch_px: layout.ch_px,
         cols_cap: snap.cols.max(1),
         rows_cap: snap.rows.max(1),
         reports: snap.mouse_tracking,

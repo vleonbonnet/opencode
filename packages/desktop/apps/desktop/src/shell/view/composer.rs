@@ -14,13 +14,85 @@ pub(super) mod touch;
 pub(super) use dock::composer_dock;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use dock::composer_in;
-pub(crate) use dock::COMPOSER_EDITOR_REGION;
+pub(crate) use dock::{COMPOSER_EDITOR_REGION, note_draft_title_rendered};
 pub(super) use dock::{
-    composer, composer_dock_hash, composer_dock_with, composer_launch_token, selected_model_badge,
+    composer, composer_chrome_stamp_hash, composer_dock_hash, composer_dock_with, composer_retained,
+    composer_draft_body_hash, composer_launch_token, draft_title_hash, selected_model_badge,
 };
+
+thread_local! {
+    /// Set while building a stamped composer body (`dock::composer` / `dock::composer_retained`)
+    /// so `App`'s attachment-queue `ComposerHost` getters do not subscribe the enclosing
+    /// `region_with` to the window-wide `queue_tracked()` cell, while every external caller
+    /// (`ready`, `stopping`, `touch::bar`, and unstamped `composer_in`) stays tracked.
+    static ATTACH_QUEUE_UNTRACKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[must_use]
+struct AttachQueueUntrackedGuard(bool);
+
+impl AttachQueueUntrackedGuard {
+    #[inline]
+    fn enter() -> Self {
+        Self(ATTACH_QUEUE_UNTRACKED.replace(true))
+    }
+}
+
+impl Drop for AttachQueueUntrackedGuard {
+    #[inline]
+    fn drop(&mut self) {
+        ATTACH_QUEUE_UNTRACKED.set(self.0);
+    }
+}
+
+#[inline]
+fn attach_queue_untracked() -> bool {
+    ATTACH_QUEUE_UNTRACKED.get()
+}
+
+#[inline]
+fn attach_queue(app: &App) -> &crate::attachments::AttachQueue {
+    let cell = app.composer_ext.attach.queue_tracked();
+    if attach_queue_untracked() {
+        rune::Tracked::untracked(cell)
+    } else {
+        std::ops::Deref::deref(cell)
+    }
+}
+
+/// Inserts an inline `@<label>` mention for a pasted image attachment immediately after any
+/// active selection instead of replacing it, so pasting an image (via keyboard or context menu)
+/// preserves selected composer text.
+fn insert_pasted_image_mention(s: &mut App, key: &str) {
+    let pairs = composer_attachment_pairs(s);
+    let labels = crate::mentions::attachment_mention_labels(&pairs, &s.composer);
+    if let Some(label) = labels.get(key) {
+        let at = s.composer.range().1.min(s.composer.text.len());
+        crate::mentions::insert_attachment_mention(&mut s.composer, key, label, Some(at..at));
+    }
+}
+
+/// Checks whether `id` is currently editing a queued prompt without reading `&*app.route`.
+#[inline]
+pub(super) fn queue_editing_for_session(app: &App, id: &str) -> bool {
+    app.kernel
+        .slots
+        .get(&crate::queue::QUEUE_OPS)
+        .for_server(app.checkout.active_untracked())
+        .get(id)
+        .and_then(|q| q.editing())
+        .is_some()
+}
 
 // ---------------------------------------------------------------------------------------------
 // Composer and status bar
+
+fn sidebar_shows_draft_title(s: &App) -> bool {
+    use crate::tabs::actions::NavSurface;
+    s.shows_sidebar()
+        && (*rune::Tracked::untracked(&s.sidebar_open) || s.peek_state().shown())
+        && s.nav_surface() == NavSurface::Sessions
+}
 
 fn composer_on_change_guards(s: &App) -> (u64, u64, u64, u64, u64, u64, u64) {
     let slots = &s.kernel.slots;
@@ -92,15 +164,11 @@ impl session_view::dock::DockHost for App {
     fn dock_auto_accept(&self, session: &str) -> bool {
         self.auto_accepts(session)
     }
-    fn dock_question_composer(&self) -> bool {
-        // On by default in every build (`settings/model.tsx`, `opencode#68047`).
-        self.settings.question_composer()
+    fn dock_permission_menu(&self, id: &str, trigger: El) -> El {
+        crate::permission::menu_button(self, id, trigger)
     }
-    fn dock_question_submit(&self) -> session_view::dock::question::SubmitKey {
-        match self.settings.question_submit {
-            crate::settings::QuestionSubmitKey::Enter => session_view::dock::question::SubmitKey::Enter,
-            crate::settings::QuestionSubmitKey::ModEnter => session_view::dock::question::SubmitKey::ModEnter,
-        }
+    fn dock_automation_schedule(&self, trigger: &opencode_kit::model::AutomationTrigger) -> String {
+        crate::automations::format::pending_trigger_label(trigger)
     }
     fn dock_reply_permission(&mut self, id: &str, decision: &str) {
         self.reply_permission(id, decision);
@@ -118,7 +186,11 @@ impl session_view::dock::DockHost for App {
         self.pending.iter().any(|p| p.id() == id)
     }
     fn dock_busy(&self, id: &str) -> bool {
-        self.kernel.slots.get(&crate::permission::PERMISSION_SENT).busy(id)
+        self.kernel
+            .slots
+            .get(&crate::permission::PERMISSION_SENT)
+            .for_server(self.checkout.active_untracked())
+            .busy(id)
     }
     fn dock_refocus(&self) -> bool {
         self.subagent_page().is_none()
@@ -131,6 +203,9 @@ impl session_view::dock::DockHost for App {
     }
     fn dock_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut_without_dictation(ev, tx)
+    }
+    fn dock_server(&self) -> Option<&str> {
+        Some(self.checkout.active_untracked().as_str())
     }
 }
 
@@ -150,6 +225,23 @@ impl ComposerHost for App {
             .map(|k| format!("mention-{k}"))
             .or_else(|| self.directory_active().map(|id| format!("directory-{id}")))
             .or_else(|| self.slash_active().map(|id| format!("command-{id}")))
+    }
+    fn composer_active_popup(&self) -> Option<&'static str> {
+        let suggest = self.kernel.slots.get(&crate::suggestions::SUGGEST);
+        if suggest.search.focused {
+            return None;
+        }
+        if self.mention_query().is_some() {
+            Some("mentions")
+        } else if suggest.state.directory().is_some()
+            && !crate::mentions::directory::paths(self).is_empty()
+        {
+            Some("directory")
+        } else if suggest.state.commands().is_some() {
+            Some("commands")
+        } else {
+            None
+        }
     }
     fn composer_edit(&self) -> &TextEdit {
         rune::Tracked::untracked(&self.composer)
@@ -191,7 +283,7 @@ impl ComposerHost for App {
         crate::stop::press(self, tx);
     }
     fn composer_attachments(&self) -> &[Attachment] {
-        &self.composer_ext.attach.files
+        &attach_queue(self).files
     }
     fn composer_queue_card_key(&self, file: &str) -> Option<String> {
         Some(self.kernel.slots.untracked(&crate::queue::QUEUE_OPS).next_card_key(file))
@@ -214,6 +306,14 @@ impl ComposerHost for App {
     }
     fn composer_accepts_images(&self) -> bool {
         !self.composer_ext.pickers.models_loaded() || self.attachment_input().image
+    }
+    fn composer_stage_pasted_image(
+        &mut self,
+        mime: &str,
+        ext: &str,
+        bytes: &[u8],
+    ) -> Option<session_view::composer::attachments::PasteOutcome> {
+        Some(self.stage_pasted_image(mime, ext, bytes))
     }
     fn composer_paste_rejected(&mut self, title: &str, description: &str) {
         crate::status_toast::fail(self, title, description);
@@ -244,11 +344,7 @@ impl ComposerHost for App {
         if should_mention
             && let Some(key) = att_key
         {
-            let pairs = composer_attachment_pairs(self);
-            let labels = crate::mentions::attachment_mention_labels(&pairs, &self.composer);
-            if let Some(label) = labels.get(&key) {
-                crate::mentions::insert_attachment_mention(&mut self.composer, &key, label, None);
-            }
+            insert_pasted_image_mention(self, &key);
         }
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
         self.suggest_edited();
@@ -310,11 +406,7 @@ impl ComposerHost for App {
             if normal
                 && let Some(key) = added_image_key
             {
-                let pairs = composer_attachment_pairs(self);
-                let labels = crate::mentions::attachment_mention_labels(&pairs, &self.composer);
-                if let Some(label) = labels.get(&key) {
-                    crate::mentions::insert_attachment_mention(&mut self.composer, &key, label, None);
-                }
+                insert_pasted_image_mention(self, &key);
             }
         }
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
@@ -328,7 +420,7 @@ impl ComposerHost for App {
         self.pick_attachment(tx);
     }
     fn composer_path_attachments(&self) -> &[PathAttachment] {
-        &self.composer_ext.attach.paths
+        &attach_queue(self).paths
     }
     fn composer_remove_path_attachment(&mut self, path: &str) {
         self.composer_ext.attach.paths.retain(|f| f.path != path);
@@ -337,18 +429,45 @@ impl ComposerHost for App {
         self.suggest_edited();
     }
     fn composer_uploading(&self) -> Vec<(String, String, u32)> {
-        self.composer_ext.attach.upload_cards().map(|u| (u.id.clone(), u.name.clone(), u.percent())).collect()
+        let (server, route) = if attach_queue_untracked() {
+            (self.checkout.active_untracked(), rune::Tracked::untracked(&self.route))
+        } else {
+            (crate::servers::runtime::active(self), &*self.route)
+        };
+        let draft = match route {
+            Route::Session { id, .. } | Route::Draft(id) => Some(id.as_str()),
+            Route::Home | Route::Automations => None,
+        };
+        attach_queue(self)
+            .upload_cards_for(server, draft)
+            .map(|u| (u.id.clone(), u.name.clone(), u.percent()))
+            .collect()
     }
     fn composer_cancel_upload(&mut self, id: &str) {
         self.cancel_upload(id);
     }
     fn composer_quote_chips(&self, p: &Pal) -> Vec<El> {
-        crate::quote_cards::chips(self, p).into_iter().chain(crate::add_selection::chips(self, p)).collect()
+        let mut chips = crate::quote_cards::chips(self, p);
+        if !attach_queue(self).context.is_empty() {
+            let _paused = attach_queue_untracked().then(rune::tracked::Paused::new);
+            chips.extend(crate::add_selection::chips(self, p));
+        }
+        chips
     }
     fn composer_secret_chips(&self, p: &Pal) -> Vec<El> {
+        if attach_queue_untracked()
+            && self.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS) == 0
+        {
+            return Vec::new();
+        }
         crate::session::composer::secrets::chips(self, p)
     }
     fn composer_secret_editor(&self, p: &Pal) -> Option<El> {
+        if attach_queue_untracked()
+            && self.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS) == 0
+        {
+            return None;
+        }
         crate::session::composer::secrets::bar_view(self, p)
     }
     fn composer_has_extra_payload(&self) -> bool {
@@ -384,7 +503,11 @@ impl ComposerHost for App {
         matches!(*rune::Tracked::untracked(&self.route), Route::Session { .. })
     }
     fn composer_editing(&self) -> bool {
-        self.queue_editing().is_some()
+        if attach_queue_untracked() {
+            matches!(rune::Tracked::untracked(&self.route), Route::Session { id, .. } if queue_editing_for_session(self, id))
+        } else {
+            self.queue_editing().is_some()
+        }
     }
     fn composer_face(&self, p: &Pal) -> Option<Vec<El>> {
         session_view::dock::face(self, p)
@@ -397,7 +520,7 @@ impl ComposerHost for App {
     }
     fn composer_toolbar_items(&self, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         if scope.is_empty() && self.composer_docked_actions() {
-            return session_view::pickers::view::triggers(self, p);
+            return opencode_pickers::view::triggers(self, p);
         }
         toolbar::items(self, p, scope, queues)
     }
@@ -409,9 +532,6 @@ impl ComposerHost for App {
     }
     fn composer_before_editor(&self, p: &Pal) -> Option<El> {
         crate::dictation::preview(self, p)
-    }
-    fn composer_below_toolbar(&self, p: &Pal) -> Option<El> {
-        crate::dictation::status(self, p)
     }
     fn composer_held_height(&self) -> Option<f32> {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()
@@ -440,11 +560,42 @@ impl ComposerHost for App {
             && composer_on_change_guards(self) == before
             && !self.kernel.slots.untracked(&crate::suggestions::SUGGEST).state.is_open()
             && let Some(slot) = self.kernel.slots.try_untracked(&dock::COMPOSER_EDITOR_REGION)
-            && slot.last_chrome_stamp.get() == Some(dock::composer_chrome_stamp_hash(self))
-            && let Some(token) = slot.region.mount_token()
         {
-            tx.retained_only(token);
-            tx.request_poll();
+            let (token, sidebar_token) = match rune::Tracked::untracked(&self.route) {
+                Route::Session { .. }
+                    if slot.last_chrome_stamp.get() == Some(dock::composer_chrome_stamp_hash(self)) =>
+                {
+                    (slot.region.mount_token(), None)
+                }
+                Route::Draft(_)
+                    if !self.settings_open()
+                        && !super::draft::egg_live(self)
+                        && slot.last_draft_chrome_stamp.get()
+                            == Some(dock::composer_chrome_stamp_hash(self)) =>
+                {
+                    if sidebar_shows_draft_title(self)
+                        && slot.last_draft_title_hash.get() != Some(dock::draft_title_hash(self))
+                    {
+                        match (slot.draft_region.mount_token(), slot.sidebar_draft_region.mount_token()) {
+                            (Some(draft), Some(sidebar)) => (Some(draft), Some(sidebar)),
+                            _ => (None, None),
+                        }
+                    } else {
+                        (slot.draft_region.mount_token(), None)
+                    }
+                }
+                _ => (None, None),
+            };
+            if let Some(token) = token {
+                tx.retained_only(token);
+                if let Some(sidebar) = sidebar_token {
+                    tx.invalidate_region(sidebar);
+                }
+                self.arm_composer_draft_persist(tx);
+                if crate::plugin_host::services::composer_state::has_composer_text_observers(self) {
+                    tx.request_poll();
+                }
+            }
         }
     }
     fn composer_set_hovered(&mut self, hovered: bool) {
@@ -537,11 +688,16 @@ impl App {
             }
             return true;
         }
-        if self.shortcut(ev, tx) || (self.pickers().open().is_none() && self.picker_key(ev, tx)) || self.history_key(ev, tx) {
+        if self.shortcut(ev, tx)
+            || (!crate::keys::yields_to_layout_text(ev, tx)
+                && self.pickers().open().is_none()
+                && self.picker_key(ev, tx))
+            || self.history_key(ev, tx)
+        {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if crate::type_to_compose::is_paste_key(ev) {
+        if crate::type_to_compose::is_paste_key(ev, tx) {
             crate::type_to_compose::request_paste_focused(self, tx);
             return true;
         }
@@ -550,14 +706,17 @@ impl App {
 }
 
 pub(super) fn picker_trigger(s: &App, p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool) -> El {
-    session_view::pickers::view::trigger(s, p, kind, label, color, chevron)
+    opencode_pickers::view::trigger(s, p, kind, label, color, chevron)
 }
 
 pub(super) fn status_bar(s: &App, p: &Pal, info: Option<&SessionInfo>) -> El {
     let dir = info.map_or(String::new(), |i| s.tilde(crate::servers::runtime::active(s), &i.directory));
     let live = s.live();
+    let connected = live && !crate::reconnect::down(s) && !crate::launch::offline(s);
+    let conn_label = if connected { t!("dialog.provider.connected") } else { t!("rune.send.disconnected") };
     row()
         .key("status")
+        .role("contentinfo")
         .h(28.0)
         .px(16.0)
         .gap(12.0)
@@ -565,7 +724,7 @@ pub(super) fn status_bar(s: &App, p: &Pal, info: Option<&SessionInfo>) -> El {
         .child(icon(&ic::FOLDER, 14.0).color(p.icon_faint))
         .child(text(dir).font(UI_SMALL).color(p.faint).truncate_fade())
         .child(spacer())
-        .child(el().size(6.0, 6.0).radius(3.0).fill(if live { p.success } else { p.icon_faint }))
+        .child(el().role("status").label_static(conn_label).size(6.0, 6.0).radius(3.0).fill(if live { p.success } else { p.icon_faint }))
         .child(text((*s.diag.status).clone()).font(UI_SMALL).color(p.faint))
 }
 

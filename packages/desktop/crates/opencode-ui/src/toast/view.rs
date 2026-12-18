@@ -23,6 +23,9 @@ const PROGRESS_DESC: TextStyle = DESC.features("\"tnum\"");
 // `packages/ui/src/feedback/toast/toast.css` keeps removal and stack movement animated.
 // Enter and leave from the lower edge; Rune reduces travel to a fade under Reduce Motion.
 fn presence_transition() -> Transition {
+    if crate::style::settled_software() {
+        return Transition::none();
+    }
     Transition::move_edge(Edge::Bottom)
         .combined(Transition::opacity())
         .springs(SpringPair {
@@ -335,7 +338,7 @@ fn assemble_card_body(
                 .key("toast-title")
                 .font(TITLE)
                 .color(p.text)
-                .wrap()
+                .wrap_anywhere()
                 .w_full(),
         )
         .children(description.map(|desc| {
@@ -343,7 +346,7 @@ fn assemble_card_body(
                 .key("toast-description")
                 .font(desc_font)
                 .color(p.muted)
-                .wrap()
+                .wrap_anywhere()
                 .w_full()
         }))
         // The server's words, set apart by a rule as a quotation is, in the text colour: theirs.
@@ -354,14 +357,14 @@ fn assemble_card_body(
                 .pl(9.0)
                 .py(1.0)
                 .border_sides([0.0, 0.0, 0.0, 2.0], p.border)
-                .child(text(q.to_owned()).font(DESC).color(p.text).wrap().w_full())
+                .child(text(q.to_owned()).font(DESC).color(p.text).wrap_anywhere().w_full())
         }))
         .children(next.map(|n| {
             text(n.to_owned())
                 .key("toast-next")
                 .font(DESC)
                 .color(p.muted)
-                .wrap()
+                .wrap_anywhere()
                 .w_full()
                 .mt(4.0)
         }));

@@ -8,7 +8,6 @@ import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { Permission } from "@opencode/core/permission"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -18,7 +17,6 @@ import { SessionMessage } from "@opencode/core/session/message"
 import type { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { SessionPendingInteraction } from "@opencode/core/session/runner/pending-interaction"
 import { SessionStep } from "@opencode/core/session/runner/step"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { Snapshot } from "@opencode/core/snapshot"
@@ -129,9 +127,14 @@ const oversized = Array.from({ length: ToolOutput.MAX_LINES + 500 }, (_, index) 
 
 const expectBounded = (error: { readonly message: string } | undefined) =>
   Effect.gen(function* () {
-    const lines = (error?.message ?? "").split("\n")
-    expect(lines.slice(0, -1)).toEqual(oversized.split("\n").slice(0, ToolOutput.MAX_LINES))
-    const saved = /^\[showing lines 1-2000 of 2500; full error saved to (.+)\]$/.exec(lines.at(-1) ?? "")?.[1]
+    // Bounded as upstream bounds tool output: its start, a note naming the saved full text, and its end.
+    const message = error?.message ?? ""
+    expect(message.startsWith("error line 0\n")).toBe(true)
+    expect(message.endsWith("\nerror line 2499")).toBe(true)
+    expect(message.length).toBeLessThan(oversized.length)
+    const saved = /\n\n\[(?:part of )?lines? [\d-]+ of 2500 cut \([^)]+\); full output saved to (.+)\]\n\n/.exec(
+      message,
+    )?.[1]
     expect(saved).toBeDefined()
     expect(path.basename(path.dirname(saved!))).toBe(ToolOutput.DIRECTORY)
     expect(yield* Effect.promise(() => fs.readFile(saved!, "utf8"))).toBe(oversized)
@@ -165,22 +168,6 @@ it.effect("leaves a question its Location's close cancelled pending, and ends th
     expect(data).toMatchObject({ finish: "tool-calls" })
     expect(data).not.toHaveProperty("error")
     expect(tool).toMatchObject({ type: "tool", id: "call-test", state: { status: "running" } })
-  }),
-)
-
-it.effect("tells the model to call again when its Location closed before a permission request was answered", () =>
-  Effect.gen(function* () {
-    const { exit, tool } = yield* oneToolCall(() => Effect.fail(new Permission.DeclinedError()), {
-      locationClosed: true,
-    })
-    expect(exit).toEqual(Exit.succeed(SessionStep.Outcome.Completed({ needsContinuation: true })))
-    expect(tool).toMatchObject({
-      type: "tool",
-      state: {
-        status: "error",
-        error: { type: "aborted", message: SessionPendingInteraction.UNANSWERED_PERMISSION },
-      },
-    })
   }),
 )
 

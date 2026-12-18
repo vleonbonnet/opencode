@@ -112,23 +112,27 @@ impl SessionCache {
     }
 }
 
-/// Order-independent, allocation-free stamp of per-block code-wrap overrides scoped to `row_key`.
-pub(super) fn code_wrap_stamp(overrides: Option<&HashMap<String, bool>>, row_key: &str) -> u64 {
-    let Some(overrides) = overrides.filter(|m| !m.is_empty()) else {
-        return 0;
-    };
-    overrides
-        .iter()
-        .filter(|(key, _)| {
-            key.strip_prefix(row_key).is_some_and(|rest| {
-                rest.starts_with(':') || rest.starts_with("-md-") || rest.starts_with("-v-")
-            })
-        })
-        .fold(0u64, |sum, pair| {
-            let mut one = DefaultHasher::new();
-            pair.hash(&mut one);
-            sum.wrapping_add(one.finish())
-        })
+/// Deterministic 64-bit hash for one `(key, wrapped)` code-wrap override (identical on `wasm32`).
+#[inline]
+pub fn code_wrap_entry_hash(key: &str, wrapped: bool) -> u64 {
+    let mut h = DefaultHasher::new(); (key, wrapped).hash(&mut h); h.finish()
+}
+/// Visits every `row_key` prefix matched by code-wrap override `key` (before `:`, `-md-`, or `-v-`).
+pub fn for_each_code_wrap_row(key: &str, mut f: impl FnMut(&str)) {
+    let b = key.as_bytes();
+    for (i, &c) in b.iter().enumerate() { if c == b':' || b[i..].starts_with(b"-md-") || b[i..].starts_with(b"-v-") { f(&key[..i]); } }
+}
+/// Default order-independent stamp across all overrides for hosts without per-session tracking.
+pub(crate) fn code_wrap_session_stamp(overrides: Option<&HashMap<String, bool>>) -> u64 {
+    let Some(map) = overrides.filter(|m| !m.is_empty()) else { return 0 };
+    map.iter().fold(map.len() as u64, |sum, (k, &w)| sum.wrapping_add(code_wrap_entry_hash(k, w)))
+}
+/// Default `(stamp, has_unwrap)` for overrides scoped to `row_key` (`:`, `-md-`, `-v-`).
+pub(crate) fn code_wrap_row_info(overrides: Option<&HashMap<String, bool>>, row_key: &str) -> (u64, bool) {
+    let Some(map) = overrides.filter(|m| !m.is_empty()) else { return (0, false) };
+    map.iter().fold((0u64, false), |(sum, u), (k, &w)| {
+        if k.strip_prefix(row_key).is_some_and(|r| r.starts_with(':') || r.starts_with("-md-") || r.starts_with("-v-")) { (sum.wrapping_add(code_wrap_entry_hash(k, w)), u || !w) } else { (sum, u) }
+    })
 }
 
 thread_local! {
@@ -332,7 +336,7 @@ pub(super) fn hash_notice_kind(kind: &opencode_kit::model::NoticeKind, h: &mut i
         }
         NoticeKind::Moved { directory, previous } => (directory, previous).hash(h),
         NoticeKind::Instructions { sources } => sources.hash(h),
-        NoticeKind::Restart | NoticeKind::Idle => {}
+        NoticeKind::Restart | NoticeKind::Idle(_) => {}
         NoticeKind::Finished(Finished { agent, subagent, outcome, data, required, shell, child }) => {
             (agent, subagent, std::mem::discriminant(outcome), data, required, shell, child).hash(h);
         }
@@ -562,18 +566,18 @@ fn has_indented_fence(body: &str) -> bool {
     })
 }
 
-/// Table widths affect wrapping, but changes smaller than a painted pixel
-/// near the end of a split animation need not rebuild the whole reply.
-pub(super) fn block_width<S: TimelineHost>(s: &S) -> f32 {
-    if rune::memo::layout_with("timeline-estimate-width", |_| ()).is_some() {
-        let scale = crate::scroller::device_scale();
-        let bits = rune::memo::layout_with("timeline-area", move |r| {
-            let w = (r[2] - crate::style::sides()).max(0.0);
-            ((w * scale).round() / scale).min(crate::style::content_w()).to_bits()
-        });
-        if let Some(bits) = bits { return f32::from_bits(bits); }
-    }
-    crate::genui::width(s)
+fn has_math_fence(body: &str) -> bool {
+    body.lines().any(|line| {
+        let Some(info) = strip_fence_open(strip_container_prefix(line)) else { return false };
+        let lang = info.trim_start_matches([' ', '\t']).split(|c: char| c.is_whitespace() || matches!(c, ',' | '{')).next().unwrap_or("");
+        lang.eq_ignore_ascii_case("math") || lang.eq_ignore_ascii_case("latex") || lang.contains(['&', '\\'])
+    })
+}
+
+/// Conservative check for display math (`$$`, `\[`, standalone `$` line, or math/latex fence).
+pub(crate) fn may_display_math(body: &str, has_fence: bool) -> bool {
+    body.contains("$$") || body.contains("\\[") || (has_fence && has_math_fence(body))
+        || (body.contains('\n') && body.lines().any(|l| strip_container_prefix(l).trim_end() == "$"))
 }
 
 /// Resolves the `MarkdownStyle` width for `body` without subscribing plain prose or top-level
@@ -581,22 +585,20 @@ pub(super) fn block_width<S: TimelineHost>(s: &S) -> f32 {
 /// when the second flag is `true`, `code_card` evaluates narrow-pane Wrap button visibility via a
 /// per-block boolean `layout_with` predicate so `MarkdownStyle`'s hash and `rune-kit` block memos
 /// (including syntax highlighting) stay hot across pane resize drags.
-pub(crate) fn markdown_width<S: TimelineHost>(s: &S, body: &str) -> (f32, bool) {
+pub(crate) fn markdown_width_for<S: TimelineHost>(s: &S, session: Option<&str>, body: &str) -> (f32, bool) {
     let has_fence = body.contains("```") || body.contains("~~~");
-    let may_display_math = body.contains("$$")
-        || body.contains("\\[")
-        || (has_fence && rune_kit::math::may_have_math_fence(body))
-        || (body.contains('\n') && body.lines().any(|l| strip_container_prefix(l).trim_end() == "$"));
-    if may_display_math || (has_fence && has_indented_fence(body)) {
-        (crate::genui::width(s), false)
+    if may_display_math(body, has_fence) || (has_fence && has_indented_fence(body)) {
+        (crate::genui::width_for(s, session), false)
     } else if may_have_table(body) {
-        (block_width(s), false)
+        (crate::genui::block_width_for(s, session), false)
     } else if has_fence && has_mermaid_fence(body) {
-        (crate::genui::diagram_width(s), false)
+        (crate::genui::diagram_width_for(s, session), false)
     } else {
         (crate::style::content_w(), has_fence)
     }
 }
+
+pub(crate) fn markdown_width<S: TimelineHost>(s: &S, body: &str) -> (f32, bool) { markdown_width_for(s, None, body) }
 
 pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64 {
     let mut h = DefaultHasher::new();

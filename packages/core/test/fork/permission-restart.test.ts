@@ -1,7 +1,7 @@
 // What the model reads about a permission request that OpenCode's restart cut before the user answered it, on each path
 // a request can be asked: a direct call, a call in a Code Mode program and the program's own host functions (fetch,
 // Bun.file, agent()), a plugin hook, parallel calls, a subagent's call, and the question tool's own request. Server 1
-// asks and stops with the request pending; server 2 resumes the turn, and the model must read that nobody answered,
+// asks and stops with the request pending; server 2 resumes the turn, and the model must read that the Location shut down,
 // never that the user declined. The last tests check that the user's own plain rejection of a host function's request
 // ends the program as a nested call's does, uncaught.
 import { describe, expect } from "bun:test"
@@ -29,7 +29,6 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
-import { SessionPendingInteraction } from "@opencode/core/session/runner/pending-interaction"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Shell } from "@opencode/core/shell"
 import { Tool } from "@opencode/core/tool"
@@ -228,7 +227,14 @@ const text = (request: LLMRequest) => JSON.stringify(request.messages)
 
 const unanswered = {
   status: "error",
-  error: { type: "aborted", message: SessionPendingInteraction.UNANSWERED_PERMISSION },
+  error: { type: "aborted", message: new Permission.CancelledError().message },
+}
+
+// Upstream hands a request cut inside a Code Mode program to the program as an error it can catch (#71748), so the
+// program's call completes with that error.
+const cutInProgram = {
+  status: "completed",
+  content: [{ type: "text", text: expect.stringContaining(new Permission.CancelledError().message) }],
 }
 
 /**
@@ -301,7 +307,7 @@ describe("a permission request OpenCode's restart cut before the user answered",
           { sessionID: result.session.id, requestID: result.asked[0]!.id, cause: "closed", reply: "reject" },
         ])
         expect(result.parts).toMatchObject([{ id: "call-probe", state: unanswered }])
-        expect(result.after.map(text).join()).toContain(SessionPendingInteraction.UNANSWERED_PERMISSION)
+        expect(result.after.map(text).join()).toContain(new Permission.CancelledError().message)
         expect(result.after.map(text).join()).not.toContain("declined")
       }),
     30_000,
@@ -316,8 +322,8 @@ describe("a permission request OpenCode's restart cut before the user answered",
           1,
         )
         expect(result.one.replies).toMatchObject([{ cause: "closed", reply: "reject" }])
-        expect(result.parts).toMatchObject([{ id: "call-execute", state: unanswered }])
-        expect(result.after.map(text).join()).toContain(SessionPendingInteraction.UNANSWERED_PERMISSION)
+        expect(result.parts).toMatchObject([{ id: "call-execute", state: cutInProgram }])
+        expect(result.after.map(text).join()).toContain(new Permission.CancelledError().message)
         expect(result.after.map(text).join()).not.toContain("declined")
       }),
     30_000,
@@ -330,7 +336,7 @@ describe("a permission request OpenCode's restart cut before the user answered",
         const result = yield* restart(() => TestLLM.toolCall("call-hooked", "hooked", {}), 1)
         expect(result.one.replies).toMatchObject([{ cause: "closed", reply: "reject" }])
         expect(result.parts).toMatchObject([{ id: "call-hooked", state: unanswered }])
-        expect(result.after.map(text).join()).toContain(SessionPendingInteraction.UNANSWERED_PERMISSION)
+        expect(result.after.map(text).join()).toContain(new Permission.CancelledError().message)
         expect(result.after.map(text).join()).not.toContain("declined")
       }),
     30_000,
@@ -345,8 +351,8 @@ describe("a permission request OpenCode's restart cut before the user answered",
           1,
         )
         expect(result.one.replies).toMatchObject([{ cause: "closed", reply: "reject" }])
-        expect(result.parts).toMatchObject([{ id: "call-execute", state: unanswered }])
-        expect(result.after.map(text).join()).toContain(SessionPendingInteraction.UNANSWERED_PERMISSION)
+        expect(result.parts).toMatchObject([{ id: "call-execute", state: cutInProgram }])
+        expect(result.after.map(text).join()).toContain(new Permission.CancelledError().message)
         expect(result.after.map(text).join()).not.toContain("declined")
       }),
     30_000,
@@ -365,8 +371,8 @@ describe("a permission request OpenCode's restart cut before the user answered",
         )
         expect(result.asked).toMatchObject([{ action: "webfetch" }])
         expect(result.one.replies).toMatchObject([{ cause: "closed", reply: "reject" }])
-        expect(result.parts).toMatchObject([{ id: "call-execute", state: unanswered }])
-        expect(result.after.map(text).join()).toContain(SessionPendingInteraction.UNANSWERED_PERMISSION)
+        expect(result.parts).toMatchObject([{ id: "call-execute", state: cutInProgram }])
+        expect(result.after.map(text).join()).toContain(new Permission.CancelledError().message)
         expect(result.after.map(text).join()).not.toContain("declined")
       }),
     30_000,
@@ -383,7 +389,7 @@ describe("a permission request OpenCode's restart cut before the user answered",
         )
         expect(result.asked).toMatchObject([{ action: "read" }])
         expect(result.one.replies).toMatchObject([{ cause: "closed", reply: "reject" }])
-        expect(result.after.map(text).join()).toContain(SessionPendingInteraction.UNANSWERED_PERMISSION)
+        expect(result.after.map(text).join()).toContain(new Permission.CancelledError().message)
         expect(result.after.map(text).join()).not.toContain("declined")
       }),
     30_000,
@@ -399,7 +405,7 @@ describe("a permission request OpenCode's restart cut before the user answered",
           { flags: "full_codemode" },
         )
         expect(result.one.replies).toMatchObject([{ cause: "closed", reply: "reject" }])
-        expect(result.after.map(text).join()).toContain(SessionPendingInteraction.UNANSWERED_PERMISSION)
+        expect(result.after.map(text).join()).toContain(new Permission.CancelledError().message)
         expect(result.after.map(text).join()).not.toContain("declined")
       }),
     30_000,
@@ -419,8 +425,8 @@ describe("a permission request OpenCode's restart cut before the user answered",
         )
         expect(result.asked).toMatchObject([{ action: "subagent" }])
         expect(result.one.replies).toMatchObject([{ cause: "closed", reply: "reject" }])
-        expect(result.parts).toMatchObject([{ id: "call-execute", state: unanswered }])
-        expect(result.after.map(text).join()).toContain(SessionPendingInteraction.UNANSWERED_PERMISSION)
+        expect(result.parts).toMatchObject([{ id: "call-execute", state: cutInProgram }])
+        expect(result.after.map(text).join()).toContain(new Permission.CancelledError().message)
         expect(result.after.map(text).join()).not.toContain("declined")
       }),
     30_000,
@@ -446,7 +452,7 @@ describe("a permission request OpenCode's restart cut before the user answered",
           { id: "call-a", state: unanswered },
           { id: "call-b", state: unanswered },
         ])
-        expect(result.after.map(text).join()).toContain(SessionPendingInteraction.UNANSWERED_PERMISSION)
+        expect(result.after.map(text).join()).toContain(new Permission.CancelledError().message)
         expect(result.after.map(text).join()).not.toContain("declined")
       }),
     30_000,
@@ -490,7 +496,7 @@ describe("a permission request OpenCode's restart cut before the user answered",
         expect(all).not.toContain("declined")
         // The resumed child read that nobody answered; its parent got the child's report.
         const childRequests = (yield* result.llm.requests()).map(text).filter((item) => !item.includes("run it"))
-        expect(childRequests.at(-1)).toContain(SessionPendingInteraction.UNANSWERED_PERMISSION)
+        expect(childRequests.at(-1)).toContain(new Permission.CancelledError().message)
         // The report reaches the parent once the child's job sees it idle.
         const reported = yield* result.two.sessions.context(result.session.id).pipe(
           Effect.filterOrFail((messages) =>

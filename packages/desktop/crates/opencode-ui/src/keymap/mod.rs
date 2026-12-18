@@ -65,6 +65,7 @@ pub enum Bind {
     TabClose,
     TabCloseSession,
     TabReopen,
+    TabClosedSearch,
     TabPrev,
     TabNext,
     SessionPrev,
@@ -215,12 +216,18 @@ fn table() -> Vec<Binding> {
         // `titlebar.tsx:480-486`: the session tab, even while a pane's tab would take Ctrl+W.
         row(TabCloseSession, "tab.closeSession", key!("command.tab.closeSession"), General, on("mod+alt+w")),
         row(TabReopen, "tab.reopenClosed", key!("command.tab.reopenClosed"), General, on("mod+shift+t")),
+        // Search recently closed tabs (opencode#66196): Ctrl+H off macOS; unbound on macOS
+        // to avoid Cmd+H (system Hide) and Cocoa Ctrl+H (deleteBackward).
+        row(TabClosedSearch, "tab.closedSearch", key!("session.tabs.closed.search"), General, on("ctrl+h").on(Mac, "none")),
+        // `opencode#53379`: macOS also binds ⇧⌘[ / ⇧⌘] for window tab cycling; focused side panes
+        // still consume them first via `PaneTabPrev` / `PaneTabNext` in `panels_key`.
         scoped(
             TabPrev,
             "tab.prev",
             key!("rune.command.tab.previous"),
             Navigation,
             on("mod+alt+left, ctrl+shift+tab")
+                .on(Mac, "mod+alt+left, mod+shift+[, ctrl+shift+tab")
                 .on(Windows, "ctrl+shift+tab, mod+alt+left")
                 .on(Linux, "ctrl+shift+tab, mod+alt+left"),
         ),
@@ -230,6 +237,7 @@ fn table() -> Vec<Binding> {
             key!("rune.command.tab.next"),
             Navigation,
             on("mod+alt+right, ctrl+tab")
+                .on(Mac, "mod+alt+right, mod+shift+], ctrl+tab")
                 .on(Windows, "ctrl+tab, mod+alt+right")
                 .on(Linux, "ctrl+tab, mod+alt+right"),
         ),
@@ -260,8 +268,8 @@ fn table() -> Vec<Binding> {
         unlisted(FindPrev, "session.find.previous", key!("ui.fileSearch.previousMatch"), Session, on("mod+shift+g")),
         scoped(Background, "session.background", key!("command.session.background"), Session, on("ctrl+b")),
         scoped(Rename, "session.rename", key!("command.session.rename"), Session, on("ctrl+r")),
-        // `use-session-commands.tsx` `session.archive` (opencode#65428).
-        row(ArchiveSession, "session.archive", key!("command.session.archive"), Session, on("mod+shift+s")),
+        // `use-session-commands.tsx` `session.archive` (opencode#65428), which hides until reply here.
+        row(ArchiveSession, "session.archive", key!("rune.navigation.hide.verb.reply"), Session, on("mod+shift+s")),
         row(Model, "model.choose", key!("command.model.choose"), Models, view(base::Bind::Model)),
         row(Agent, "agent.cycle", key!("command.agent.cycle"), Models, view(base::Bind::Agent)),
         row(AgentBack, "agent.cycle.reverse", key!("command.agent.cycle.reverse"), Models, view(base::Bind::AgentBack)),
@@ -290,7 +298,7 @@ fn table() -> Vec<Binding> {
         hidden(PaneTabPrev, "file.tab.prev", key!("rune.command.file.tab.previous"), Navigation, on("mod+shift+[")),
         hidden(PaneTabNext, "file.tab.next", key!("rune.command.file.tab.next"), Navigation, on("mod+shift+]")),
         hidden(TreeToggle, "fileTree.toggle", key!("ui.sessionReviewV2.toggleSidebar"), Session, on("mod+\\")),
-        hidden(CopySelection, "edit.copy", key!("ui.message.copy"), General, on("mod+c")),
+        hidden(CopySelection, "edit.copy", key!("ui.message.copy"), General, on("mod+c").on(Windows, "mod+c, ctrl+insert").on(Linux, "mod+c, ctrl+insert")),
         // The terminal's own keys (`terminal-key-event.ts`, `terminal.tsx`): ⌘ chords on macOS;
         // on Windows, Ctrl+V also pastes (matching Windows Terminal, VS Code, and Edit › Paste);
         // on Linux, Ctrl belongs to the shell, so copy and paste add Shift.
@@ -434,16 +442,33 @@ impl Bind {
         Self::TABS.iter().position(|b| b.matches_tx(ev, tx))
     }
 
+    fn with_strokes<R>(self, f: impl FnOnce(&[Chord]) -> R) -> R {
+        if overrides::has_table()
+            && let Some(kb) = overrides::bindings(self.id())
+        {
+            let strokes = match kb.first() {
+                Some(seq) => seq.chords(),
+                None => &[],
+            };
+            return f(strokes);
+        }
+        let strokes = match self.default_keybind().chords().first() {
+            Some(chord) => std::slice::from_ref(chord),
+            None => &[],
+        };
+        f(strokes)
+    }
+
     /// How the first chord reads here: "⇧⌘T" on macOS, "Ctrl+Shift+T" elsewhere, and a chord of
     /// several strokes with a space between them ("Ctrl+K Ctrl+C"). "" when unbound.
     pub fn label(self) -> String {
-        sequence::label(&self.strokes())
+        self.with_strokes(sequence::label)
     }
 
     /// One string per keycap, modifiers first, as Desktop's keybind chips draw it; a chord of
     /// several strokes gives one per stroke.
     pub fn keycaps(self) -> Vec<String> {
-        sequence::caps(&self.strokes())
+        self.with_strokes(sequence::caps)
     }
 
     /// The first chord here, if any.
@@ -454,10 +479,7 @@ impl Bind {
     /// The strokes its labels show: its first saved alternative when overridden, else its first
     /// default chord alone. Empty when unbound.
     pub fn strokes(self) -> Vec<Chord> {
-        overrides::bindings(self.id()).map_or_else(
-            || self.default_keybind().chords().first().copied().into_iter().collect(),
-            |kb| kb.first().map_or_else(Vec::new, |s| s.chords().to_vec()),
-        )
+        self.with_strokes(|s| s.to_vec())
     }
 
     /// The first chord as a menu item's key equivalent.

@@ -120,7 +120,7 @@ pub fn repeat_badge(p: &Pal, count: Option<u64>) -> Option<El> {
 
 /// Collapsed activity summary server chip: borderless whisper-tint `20 pt` pill in proportional
 /// `13/20` `UI` font (keeping `g/p/y` descenders clear across fractional scales, matching
-/// `pickers/view.rs`) with `p.text` ink and an `"MCP tool"` hover tooltip.
+/// `opencode-pickers/src/view.rs`) with `p.text` ink and an `"MCP tool"` hover tooltip.
 pub fn namespace_chip(p: &Pal, name: &str) -> El {
     micro_badge(
         p,
@@ -250,7 +250,7 @@ fn script_summary_from(
 /// evaluated directly from [`opencode_kit::model::ToolSummary`] without materializing `input`.
 /// Returns `None` when there are no args (never expands), `Some(INFINITY)` when args always
 /// expand (> 3 entries or long/multiline/nested values), or the exact overflow threshold.
-fn mcp_min_width(
+pub(crate) fn mcp_min_width(
     sum: &opencode_kit::model::ToolSummary,
     tool_name: &str,
     repeat: Option<u64>,

@@ -112,6 +112,10 @@ const declined = (exit: Exit.Exit<unknown, unknown>) =>
   Exit.isFailure(exit) &&
   exit.cause.reasons.some((reason) => Cause.isDieReason(reason) && reason.defect instanceof Permission.DeclinedError)
 
+const cancelled = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isFailure(exit) &&
+  exit.cause.reasons.some((reason) => Cause.isDieReason(reason) && reason.defect instanceof Permission.CancelledError)
+
 describe("what gave a permission request its reply", () => {
   it.effect("the user, for each reply a client gives", () =>
     Effect.gen(function* () {
@@ -176,7 +180,7 @@ describe("what gave a permission request its reply", () => {
       const sibling = yield* assert("per_sibling", "pwd")
       const other = yield* assert("per_other", "date", "msg_two")
       yield* service.close
-      for (const fiber of [first, sibling, other]) expect(declined(yield* Fiber.await(fiber))).toBe(true)
+      for (const fiber of [first, sibling, other]) expect(cancelled(yield* Fiber.await(fiber))).toBe(true)
       expect(replies).toEqual([
         { sessionID, requestID: "per_first", cause: "closed", reply: "reject" },
         { sessionID, requestID: "per_sibling", cause: "closed", reply: "reject" },
