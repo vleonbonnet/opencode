@@ -27,3 +27,36 @@ test("reports a service that fails again once restarted, without restarting it t
   expect(replacement.pid).not.toBe(failed.pid)
   expect(process.kill(replacement.pid, 0)).toBe(true)
 })
+
+test("waits for a running service that is busy, without ending or competing with it", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  const busy = fixture.spawn("busy", "1000")
+  await fixture.waitForFile()
+
+  const endpoint = await run(
+    ensure({ file: registration, version: "test", command: fixture.command("record-start") }, { evictDelay: 10_000 }),
+  )
+
+  expect(endpoint.url).toBe((await Bun.file(registration).json()).url)
+  expect((await Bun.file(registration).json()).pid).toBe(busy.pid)
+  expect(busy.exitCode).toBeNull()
+  expect(await Bun.file(registration + ".started").exists()).toBe(false)
+})
+
+test("replaces a registration whose process is gone without waiting for the evict delay", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  fixture.spawn("hanging")
+  await fixture.waitForFile()
+  const gone = Bun.spawn([process.execPath, "--version"], { stdout: "ignore" })
+  await gone.exited
+  await Bun.write(registration, JSON.stringify({ ...(await Bun.file(registration).json()), pid: gone.pid }))
+
+  await run(
+    ensure({ file: registration, version: "test", command: fixture.command("delayed", "10") }, { evictDelay: 60_000 }),
+  )
+  fixture.track((await Bun.file(registration).json()).pid)
+
+  expect((await Bun.file(registration + ".requests").text()).trim().split("\n")).toHaveLength(3)
+})

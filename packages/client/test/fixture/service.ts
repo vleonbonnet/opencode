@@ -76,6 +76,7 @@ const server = Bun.serve({
     if (mode === "protocol" && (await Bun.file(registration + ".missing-health").exists()))
       return new Response(null, { status: 404 })
     requests += 1
+    if (mode === "busy" && requests === 1) Bun.sleepSync(Number(delay))
     if (mode === "starting") await writeFile(registration + ".status-request", "")
     if (mode === "hanging" || controlled === "hang") {
       await appendFile(registration + ".requests", process.pid + "\n")

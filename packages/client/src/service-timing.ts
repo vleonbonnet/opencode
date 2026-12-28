@@ -3,6 +3,8 @@ import { shutdownDeadline, shutdownLogFlush } from "./service.js"
 export type EnsureTiming = {
   readonly pollInterval: number
   readonly requestTimeout: number
+  /** How long a running service may leave probes unanswered before ensure() ends it. */
+  readonly evictDelay: number
   readonly spawnDelay: number
   readonly maxSpawnDelay: number
   readonly promiseTimeout: number
@@ -19,6 +21,7 @@ const stopPollInterval = 50
 export const defaultEnsureTiming: EnsureTiming = {
   pollInterval: 25,
   requestTimeout: 2_000,
+  evictDelay: 60_000,
   spawnDelay: 5_000,
   maxSpawnDelay: 30_000,
   promiseTimeout: 120_000,

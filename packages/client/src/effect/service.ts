@@ -8,6 +8,7 @@ import { decide, fallback, headers, probeResult, same } from "../service-probe.j
 
 import type { EnsureReason } from "../service.js"
 import { failedToStart } from "../service-probe.js"
+import { unansweredLimit } from "../service-patience.js"
 
 export * from "../service.js"
 export { headers }
@@ -82,7 +83,7 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
         info,
         count: timeouts !== undefined && same(timeouts.info, info) ? timeouts.count + 1 : 1,
       }
-      if (timeouts.count >= 3) {
+      if (timeouts.count >= unansweredLimit(info, timing)) {
         yield* announce("missing")
         yield* Effect.logWarning("Background service is unresponsive; recovery cannot preserve persistent terminals")
         yield* Effect.tryPromise(() => PtyHandoff.clear(options.file ?? fallback()))
@@ -119,7 +120,8 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
 
     const failed = pool.reap()
     if (failed !== undefined) return yield* Effect.fail(failed)
-    if (pool.shouldRecruit(info !== undefined)) {
+    // A service that owes an answer still holds its port, so another one could not start.
+    if (timeouts === undefined && pool.shouldRecruit(info !== undefined)) {
       yield* announce("missing")
       pool.add(yield* spawnContender)
       started = true
