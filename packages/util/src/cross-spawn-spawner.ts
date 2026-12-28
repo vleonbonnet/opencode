@@ -35,6 +35,8 @@ import { makeGlobalNode } from "./effect/app-node.js"
 import { filesystem, path } from "./effect/app-node-platform.js"
 import { Teardown } from "./teardown.js"
 
+import { MountedCwd } from "./mounted-cwd.js"
+
 /** Closing a child's scope escalates to SIGKILL after this, unless the command sets its own `forceKillAfter`. */
 export const RELEASE_FORCE_KILL_AFTER = "3 seconds"
 
@@ -391,7 +393,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
       const exited = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
       // cross-spawn throws instead of spawning when a line break would reach cmd.exe (for a .cmd or .bat on Windows),
       // which can't pass it on.
-      const launched = Result.try(() => launch(file, command.args.map(unwrap), opts))
+      const launched = Result.try(() => launch(...MountedCwd.wrap(file, command.args.map(unwrap), opts)))
       if (Result.isFailure(launched)) {
         resume(Effect.fail(toPlatformError("spawn", launched.failure as NodeJS.ErrnoException, command)))
         return
