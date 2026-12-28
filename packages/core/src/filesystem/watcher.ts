@@ -14,6 +14,7 @@ import loadBinding from "./watcher-binding.js"
 
 import { StatFilter } from "./stat-filter.js"
 import { VanishedWatch } from "./vanished-watch.js"
+import { Volume } from "./volume.js"
 
 const SUBSCRIBE_TIMEOUT_MS = 10_000
 
@@ -35,6 +36,9 @@ export const hasNativeBinding = () => !!watcher()
 
 /** Stable filesystem identity for a directory root so deleted-and-recreated roots can be detected. */
 export const directoryIdentity = (target: string): Effect.Effect<string | undefined> =>
+  Volume.mounted(target) ? Volume.identity(target) : localIdentity(target)
+
+const localIdentity = (target: string) =>
   Effect.sync(() => {
     try {
       const info = statSync(target, { bigint: true })
@@ -474,13 +478,6 @@ export const nativeLayer = Layer.effect(
         if (input.type === "file" || input.type === "entries") {
           const directory = input.type === "file" ? path.dirname(input.target) : input.target
           const names = new Set(input.type === "file" ? [path.basename(input.target)] : input.names)
-          input = {
-            ...input,
-            publish: StatFilter.publishChanged(
-              input.publish,
-              [...names].map((name) => path.join(directory, name)),
-            ),
-          }
           return Effect.try({
             try: () =>
               watch(directory, { recursive: false }, (_event, file) => {
@@ -520,7 +517,9 @@ export const nativeLayer = Layer.effect(
   }),
 )
 
-const nativeNode = makeGlobalNode({ service: Native, layer: nativeLayer, deps: [] })
+const filteredLayer = Layer.effect(Native, Effect.map(Native, StatFilter.filtered)).pipe(Layer.provide(nativeLayer))
+
+const nativeNode = makeGlobalNode({ service: Native, layer: filteredLayer, deps: [] })
 
 export function configured(options?: Options) {
   return makeGlobalNode({ service: Service, layer: layer(options), deps: [nativeNode] })

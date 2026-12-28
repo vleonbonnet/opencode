@@ -1,8 +1,10 @@
 export * as VanishedWatch from "./vanished-watch.js"
 
 import type { FSWatcher } from "node:fs"
-import { existsSync } from "node:fs"
+import { access } from "node:fs/promises"
 import path from "path"
+import { isRecord } from "@opencode/util/record"
+import { Volume } from "./volume.js"
 
 /**
  * Closes an `fs.watch` watcher once its directory is gone and ends its subscribers.
@@ -28,47 +30,78 @@ export function attach(watcher: FSWatcher, directory: string, end?: () => void) 
   }
   watcher.on("change", (event, file) => {
     if (event !== "rename" || typeof file !== "string") return
-    if (!path.isAbsolute(file) && (file !== path.basename(directory) || existsSync(directory))) return
-    close()
+    if (path.isAbsolute(file)) return close()
+    if (file === path.basename(directory)) void vanished(directory).then((gone) => gone && close())
   })
-  if (process.platform === "darwin") watcher.on("close", poll(directory, close))
+  if (process.platform === "darwin") watcher.on("close", shared.add(directory, close))
 }
 
 /** How often macOS checks that the watched directories still exist. */
 export const POLL_MS = 2_000
 
-const polled = new Map<string, Set<() => void>>()
-const timer: { current?: ReturnType<typeof setInterval> } = {}
+/**
+ * One timer that asks `vanished` about each added directory and closes the watches of those that are gone.
+ *
+ * Each volume is asked about one directory at a time, apart from the other volumes. A network volume that is slow to
+ * answer then holds one thread of the pool, and delays neither the main thread nor the checks of local directories.
+ */
+export function poller(vanished: (directory: string) => Promise<boolean>) {
+  const polled = new Map<string, Set<() => void>>()
+  const checking = new Set<string>()
+  const timer: { current?: ReturnType<typeof setInterval> } = {}
 
-/** Close every watch of DIRECTORY once it is gone; return what stops checking it for CLOSE. */
-function poll(directory: string, close: () => void) {
-  const closes = polled.get(directory) ?? new Set()
-  closes.add(close)
-  polled.set(directory, closes)
-  timer.current ??= setInterval(sweep, POLL_MS)
-  timer.current.unref?.()
-  return () => {
-    closes.delete(close)
-    if (closes.size === 0 && polled.get(directory) === closes) polled.delete(directory)
-    stopWhenIdle()
+  const remove = (directory: string, close: () => void) => {
+    const closes = polled.get(directory)
+    closes?.delete(close)
+    if (closes?.size === 0) polled.delete(directory)
+    if (polled.size > 0 || timer.current === undefined) return
+    clearInterval(timer.current)
+    timer.current = undefined
+  }
+
+  const check = async (name: string, directories: readonly string[]) => {
+    checking.add(name)
+    for (const directory of directories) {
+      // Watches added while the volume answers belong to a directory that may have been created again since.
+      const closes = Array.from(polled.get(directory) ?? [])
+      if (closes.length === 0 || !(await vanished(directory))) continue
+      closes
+        .filter((close) => polled.get(directory)?.has(close))
+        .forEach((close) => {
+          remove(directory, close)
+          close()
+        })
+    }
+    checking.delete(name)
+  }
+
+  const sweep = () =>
+    Map.groupBy(polled.keys(), Volume.of).forEach((directories, name) => {
+      if (!checking.has(name)) void check(name, directories)
+    })
+
+  return {
+    /** Close with CLOSE once DIRECTORY is gone; return what stops checking it. */
+    add(directory: string, close: () => void) {
+      polled.set(directory, (polled.get(directory) ?? new Set()).add(close))
+      timer.current ??= setInterval(sweep, POLL_MS)
+      timer.current.unref?.()
+      return () => remove(directory, close)
+    },
+    sweep,
+    directories: () => Array.from(polled.keys()),
   }
 }
 
-function sweep() {
-  Array.from(polled)
-    .filter(([directory]) => !existsSync(directory))
-    .forEach(([directory, closes]) => {
-      polled.delete(directory)
-      Array.from(closes).forEach((close) => close())
-    })
-  stopWhenIdle()
+// Any other error, such as a network volume timing out, says nothing about the directory.
+function vanished(directory: string) {
+  return access(directory).then(
+    () => false,
+    (error: unknown) => isRecord(error) && (error.code === "ENOENT" || error.code === "ENOTDIR"),
+  )
 }
 
-function stopWhenIdle() {
-  if (polled.size > 0 || timer.current === undefined) return
-  clearInterval(timer.current)
-  timer.current = undefined
-}
+const shared = poller(vanished)
 
 /** The directories macOS is checking, for tests. */
-export const pollingDirectories = () => Array.from(polled.keys())
+export const pollingDirectories = shared.directories
