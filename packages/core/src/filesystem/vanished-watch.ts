@@ -4,7 +4,7 @@ import type { FSWatcher } from "node:fs"
 import { access } from "node:fs/promises"
 import path from "path"
 import { isRecord } from "@opencode/util/record"
-import { Volume } from "./volume.js"
+import { volumePoller } from "./volume-poller.js"
 
 /**
  * Closes an `fs.watch` watcher once its directory is gone and ends its subscribers.
@@ -33,65 +33,15 @@ export function attach(watcher: FSWatcher, directory: string, end?: () => void) 
     if (path.isAbsolute(file)) return close()
     if (file === path.basename(directory)) void vanished(directory).then((gone) => gone && close())
   })
-  if (process.platform === "darwin") watcher.on("close", shared.add(directory, close))
+  if (process.platform === "darwin")
+    watcher.on(
+      "close",
+      poller.add(directory, (gone) => gone && close()),
+    )
 }
 
 /** How often macOS checks that the watched directories still exist. */
 export const POLL_MS = 2_000
-
-/**
- * One timer that asks `vanished` about each added directory and closes the watches of those that are gone.
- *
- * Each volume is asked about one directory at a time, apart from the other volumes. A network volume that is slow to
- * answer then holds one thread of the pool, and delays neither the main thread nor the checks of local directories.
- */
-export function poller(vanished: (directory: string) => Promise<boolean>) {
-  const polled = new Map<string, Set<() => void>>()
-  const checking = new Set<string>()
-  const timer: { current?: ReturnType<typeof setInterval> } = {}
-
-  const remove = (directory: string, close: () => void) => {
-    const closes = polled.get(directory)
-    closes?.delete(close)
-    if (closes?.size === 0) polled.delete(directory)
-    if (polled.size > 0 || timer.current === undefined) return
-    clearInterval(timer.current)
-    timer.current = undefined
-  }
-
-  const check = async (name: string, directories: readonly string[]) => {
-    checking.add(name)
-    for (const directory of directories) {
-      // Watches added while the volume answers belong to a directory that may have been created again since.
-      const closes = Array.from(polled.get(directory) ?? [])
-      if (closes.length === 0 || !(await vanished(directory))) continue
-      closes
-        .filter((close) => polled.get(directory)?.has(close))
-        .forEach((close) => {
-          remove(directory, close)
-          close()
-        })
-    }
-    checking.delete(name)
-  }
-
-  const sweep = () =>
-    Map.groupBy(polled.keys(), Volume.of).forEach((directories, name) => {
-      if (!checking.has(name)) void check(name, directories)
-    })
-
-  return {
-    /** Close with CLOSE once DIRECTORY is gone; return what stops checking it. */
-    add(directory: string, close: () => void) {
-      polled.set(directory, (polled.get(directory) ?? new Set()).add(close))
-      timer.current ??= setInterval(sweep, POLL_MS)
-      timer.current.unref?.()
-      return () => remove(directory, close)
-    },
-    sweep,
-    directories: () => Array.from(polled.keys()),
-  }
-}
 
 // Any other error, such as a network volume timing out, says nothing about the directory.
 function vanished(directory: string) {
@@ -101,7 +51,7 @@ function vanished(directory: string) {
   )
 }
 
-const shared = poller(vanished)
+const poller = volumePoller(vanished, POLL_MS)
 
 /** The directories macOS is checking, for tests. */
-export const pollingDirectories = shared.directories
+export const pollingDirectories = poller.targets

@@ -14,7 +14,7 @@ import loadBinding from "./watcher-binding.js"
 
 import { StatFilter } from "./stat-filter.js"
 import { VanishedWatch } from "./vanished-watch.js"
-import { Volume } from "./volume.js"
+import { Volume } from "@opencode/util/volume"
 
 const SUBSCRIBE_TIMEOUT_MS = 10_000
 
