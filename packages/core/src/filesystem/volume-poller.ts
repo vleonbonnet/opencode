@@ -8,6 +8,7 @@ import { Volume } from "@opencode/util/volume"
  */
 export function volumePoller<A>(ask: (target: string) => Promise<A>, interval: number) {
   const listeners = new Map<string, Set<(answer: A) => void>>()
+  const volumes = new Map<string, string>()
   const asking = new Set<string>()
   const timer: { current?: ReturnType<typeof setInterval> } = {}
 
@@ -24,7 +25,7 @@ export function volumePoller<A>(ask: (target: string) => Promise<A>, interval: n
   }
 
   const sweep = () =>
-    Map.groupBy(listeners.keys(), Volume.of).forEach((targets, volume) => {
+    Map.groupBy(listeners.keys(), (target) => volumes.get(target) ?? "").forEach((targets, volume) => {
       if (!asking.has(volume)) void askEach(volume, targets)
     })
 
@@ -32,11 +33,15 @@ export function volumePoller<A>(ask: (target: string) => Promise<A>, interval: n
     /** Hand LISTENER every answer about TARGET; return what stops that. */
     add(target: string, listener: (answer: A) => void) {
       listeners.set(target, (listeners.get(target) ?? new Set()).add(listener))
+      if (!volumes.has(target)) volumes.set(target, Volume.of(target))
       timer.current ??= setInterval(sweep, interval)
       timer.current.unref?.()
       return () => {
         listeners.get(target)?.delete(listener)
-        if (listeners.get(target)?.size === 0) listeners.delete(target)
+        if (listeners.get(target)?.size === 0) {
+          listeners.delete(target)
+          volumes.delete(target)
+        }
         if (listeners.size > 0 || timer.current === undefined) return
         clearInterval(timer.current)
         timer.current = undefined
