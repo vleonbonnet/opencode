@@ -171,7 +171,9 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
   if (lifecycle)
     yield* lifecycle.onListen(bound.http.address, shutdown.open.pipe(Effect.asVoid)).pipe(
       Effect.flatMap((cleanup) =>
-        Effect.addFinalizer(() => Scope.close(bound.scope, Exit.void).pipe(Effect.andThen(cleanup))),
+        // Unregister while the port is still ours: a server that binds it before then registers, and this one
+        // could remove the new registration.
+        Effect.addFinalizer(() => cleanup.pipe(Effect.andThen(Scope.close(bound.scope, Exit.void)))),
       ),
       Effect.uninterruptible,
     )
