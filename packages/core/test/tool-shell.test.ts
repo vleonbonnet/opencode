@@ -1515,6 +1515,8 @@ describe("ShellTool", () => {
         }),
       )
     }),
+    // It starts more than fifty shells one after another, four at a time.
+    120_000,
   )
 
   codeModeIt.live("cancels and kills a durable Code Mode shell on a real interrupt", () =>
