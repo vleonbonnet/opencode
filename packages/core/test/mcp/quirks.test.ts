@@ -429,11 +429,15 @@ describe("MCP protocol quirks", () => {
     }).pipe(Effect.provideService(McpClient.ProbeTimeout, 50)),
   )
 
+  // Fork: once the shared connection is refused, the pool first checks that a private one gets through, so the
+  // private handshake shows twice.
+  const modern = ["private", "initialize", "private"]
+  const dual = ["private", "initialize", "initialize"]
   for (const [mode, protocol, pool, expected] of [
-    ["modern", "auto", false, ["private", "initialize", "private"]],
-    ["modern", "auto", true, ["shared", "initialize", "private", "initialize", "private"]],
-    ["dual", "auto", false, ["private", "initialize", "initialize"]],
-    ["dual", "auto", true, ["shared", "initialize", "private", "initialize", "initialize"]],
+    ["modern", "auto", false, modern],
+    ["modern", "auto", true, ["shared", "initialize", ...modern, ...modern]],
+    ["dual", "auto", false, dual],
+    ["dual", "auto", true, ["shared", "initialize", ...dual, ...dual]],
     ["pinned", "2026-07-28", false, ["private", "private"]],
   ] as const)
     it.live(`a stdio server gets a fresh process after missing discovery (${mode}, pool: ${pool})`, () =>

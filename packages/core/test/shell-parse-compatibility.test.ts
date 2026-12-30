@@ -206,8 +206,8 @@ describe("portable shell parser compatibility", () => {
       {
         commands: [
           { resource: "pushd +1", save: "pushd *" },
-          { resource: "pushd '+1'", save: "pushd *" },
-          { resource: "pushd \\+1", save: "pushd *" },
+          { resource: "pushd '+1'", save: "pushd *", alternates: ["pushd +1"] },
+          { resource: "pushd \\+1", save: "pushd *", alternates: ["pushd +1"] },
         ],
         directories: ["+1", "+1"],
       },
@@ -219,8 +219,8 @@ describe("portable shell parser compatibility", () => {
       {
         commands: [
           { resource: "pushd ++1", save: "pushd *" },
-          { resource: "pushd '+1 '", save: "pushd *" },
-          { resource: "pushd '+ 1'", save: "pushd *" },
+          { resource: "pushd '+1 '", save: "pushd *", alternates: ["pushd +1 "] },
+          { resource: "pushd '+ 1'", save: "pushd *", alternates: ["pushd + 1"] },
         ],
         directories: [],
       },
