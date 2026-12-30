@@ -43,7 +43,7 @@ import { SkillInstructions } from "@opencode/core/skill/instructions"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Tool } from "@opencode/core/tool"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, type Scope } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { promptLocationNode } from "../../fixture/prompt-location"
 import { permissionLayer } from "../../lib/permission"
@@ -356,6 +356,14 @@ export const stack = (provider: Provider, options?: { readonly database?: string
     ],
   )
 }
+
+/** Runs a body on a service started over a database, and stops the service after it, as a restart does. */
+export const serviceOver =
+  (provider: Provider) =>
+  <A, E>(database: string, body: Effect.Effect<A, E, Layer.Success<ReturnType<typeof stack>> | Scope.Scope>) =>
+    Effect.scoped(
+      Layer.build(stack(provider, { database })).pipe(Effect.flatMap((context) => body.pipe(Effect.provide(context)))),
+    )
 
 /** A Session in /project on the primary model, or its VARIANT, with the build agent. */
 export const createSession = Effect.fn("test.createSession")(function* (sessionID: Session.ID, variant?: string) {

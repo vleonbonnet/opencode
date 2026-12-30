@@ -1,4 +1,5 @@
 import { describe, expect } from "bun:test"
+import path from "node:path"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -11,8 +12,9 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessageTable } from "@opencode/core/session/sql"
 import { UNKNOWN_BINDING } from "@opencode/schema/session-cache"
 import { and, asc, eq } from "drizzle-orm"
-import { Duration, Effect, Exit, Fiber, Stream } from "effect"
+import { Duration, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import {
   chatTurn,
@@ -22,6 +24,7 @@ import {
   makeProvider,
   models,
   refusal,
+  serviceOver,
   staleSignature,
   stack,
   turn,
@@ -32,6 +35,9 @@ import { SessionPreflight } from "@opencode/core/session/cache/preflight"
 
 const provider = makeProvider()
 const it = testEffect(stack(provider))
+// For a test that starts its services itself.
+const bare = testEffect(Layer.empty)
+const service = serviceOver(provider)
 
 const earlier = (text: string) => `<earlier-reasoning>\n${text}\n</earlier-reasoning>`
 
@@ -124,11 +130,11 @@ const reviewAgent = Effect.gen(function* () {
   return Agent.ID.make("review")
 })
 
-/** Past the month the ledger keeps thinking bindings: the hourly sweep forgets them. */
-const forgetBindings = (sessionID: Session.ID) =>
+/** The first sweep of a service started past the month the ledger keeps thinking bindings: it forgets them. */
+const sweepBindings = (sessionID: Session.ID) =>
   Effect.gen(function* () {
     const kv = yield* KV.Service
-    yield* TestClock.adjust(Duration.days(31))
+    yield* TestClock.adjust(Duration.minutes(2))
     yield* eventually(
       kv
         .get(`session-cache:${sessionID}`)
@@ -391,53 +397,65 @@ describe("stale thinking consent", () => {
     }),
   )
 
-  it.effect(
-    "blocks of unknown binding are sent, and a refusal of them holds only under its prompt",
-    () =>
-      Effect.gen(function* () {
-        const sessionID = Session.ID.make("ses_consent_unknown")
-        yield* createSession(sessionID)
-        const session = yield* Session.Service
-        const preflight = yield* SessionPreflight.Service
-        const review = yield* reviewAgent
-        const start = provider.requests.length
+  bare.effect("blocks of unknown binding are sent, and a refusal of them holds only under its prompt", () =>
+    Effect.gen(function* () {
+      const database = path.join((yield* tmpdirScoped()).path, "opencode.db")
+      const sessionID = Session.ID.make("ses_consent_unknown")
+      const start = provider.requests.length
 
-        provider.reply(turn({ thinking: { text: "reasoning u", signature: "sig-u" }, text: "answer u" }))
-        yield* run(sessionID, "first", ask)
-        yield* confirmed(sessionID, 1)
-        // A month idle: the ledger no longer knows what sig-u was bound to, as for a session from before it.
-        yield* forgetBindings(sessionID)
-        const unknown = yield* preflight.preflight({ sessionID, text: "second" })
-        expect(unknown.staleThinking).toMatchObject({ count: 1, reason: UNKNOWN_BINDING })
+      yield* service(
+        database,
+        Effect.gen(function* () {
+          yield* createSession(sessionID)
+          provider.reply(turn({ thinking: { text: "reasoning u", signature: "sig-u" }, text: "answer u" }))
+          yield* run(sessionID, "first", ask)
+          yield* confirmed(sessionID, 1)
+        }),
+      )
 
-        // Switched to the reviewer, the turn sends the block, and the provider rejects it.
-        yield* session.switchAgent({ sessionID, agent: review })
-        provider.reply(refusal(staleSignature("messages.1.content.0")))
-        const rejected = yield* run(sessionID, "second", ask)
-        expect(provider.requests.length).toBe(start + 2)
-        expect(behavior(provider.requests[start + 1])).toBe("error")
-        expect(failureOf(rejected)?.type).toBe("thinking.stale")
-        const reported = yield* eventually(
-          preflight
-            .preflight({ sessionID, text: "second" })
-            .pipe(Effect.map((report) => (report.staleThinking?.reason !== UNKNOWN_BINDING ? report : undefined))),
-          "the refusal in the preflight",
-        )
-        expect(reported.staleThinking?.reason).toStartWith("the provider rejected the block at messages.1.content.0")
+      // The month passes with the service stopped: running, the test clock would step through each of its periodic jobs.
+      yield* TestClock.adjust(Duration.days(31))
+      yield* service(
+        database,
+        Effect.gen(function* () {
+          // The agents of a service live in memory: each start sets them up again.
+          yield* createSession(sessionID)
+          const session = yield* Session.Service
+          const preflight = yield* SessionPreflight.Service
+          const review = yield* reviewAgent
+          // The ledger no longer knows what sig-u was bound to, as for a session from before it.
+          yield* sweepBindings(sessionID)
+          const unknown = yield* preflight.preflight({ sessionID, text: "second" })
+          expect(unknown.staleThinking).toMatchObject({ count: 1, reason: UNKNOWN_BINDING })
 
-        // Switching back undoes the change: the block is of unknown binding again, sent, and accepted.
-        yield* session.switchAgent({ sessionID, agent: Agent.ID.make("build") })
-        const undone = yield* preflight.preflight({ sessionID, text: "third" })
-        expect(undone.staleThinking?.reason).toBe(UNKNOWN_BINDING)
-        provider.reply(turn({ text: "answer three" }))
-        const accepted = yield* run(sessionID, "third", ask)
-        expect(Exit.isSuccess(accepted)).toBe(true)
-        expect(signatures(provider.requests[start + 2])).toEqual(["sig-u"])
-        yield* confirmed(sessionID, 1)
-        expect((yield* preflight.preflight({ sessionID, text: "fourth" })).staleThinking).toBeUndefined()
-      }),
-    // A month of hourly sweeps on the test clock.
-    30_000,
+          // Switched to the reviewer, the turn sends the block, and the provider rejects it.
+          yield* session.switchAgent({ sessionID, agent: review })
+          provider.reply(refusal(staleSignature("messages.1.content.0")))
+          const rejected = yield* run(sessionID, "second", ask)
+          expect(provider.requests.length).toBe(start + 2)
+          expect(behavior(provider.requests[start + 1])).toBe("error")
+          expect(failureOf(rejected)?.type).toBe("thinking.stale")
+          const reported = yield* eventually(
+            preflight
+              .preflight({ sessionID, text: "second" })
+              .pipe(Effect.map((report) => (report.staleThinking?.reason !== UNKNOWN_BINDING ? report : undefined))),
+            "the refusal in the preflight",
+          )
+          expect(reported.staleThinking?.reason).toStartWith("the provider rejected the block at messages.1.content.0")
+
+          // Switching back undoes the change: the block is of unknown binding again, sent, and accepted.
+          yield* session.switchAgent({ sessionID, agent: Agent.ID.make("build") })
+          const undone = yield* preflight.preflight({ sessionID, text: "third" })
+          expect(undone.staleThinking?.reason).toBe(UNKNOWN_BINDING)
+          provider.reply(turn({ text: "answer three" }))
+          const accepted = yield* run(sessionID, "third", ask)
+          expect(Exit.isSuccess(accepted)).toBe(true)
+          expect(signatures(provider.requests[start + 2])).toEqual(["sig-u"])
+          yield* confirmed(sessionID, 1)
+          expect((yield* preflight.preflight({ sessionID, text: "fourth" })).staleThinking).toBeUndefined()
+        }),
+      )
+    }),
   )
 
   it.effect("a turn nobody asked about lets the provider drop stale thinking and goes on, unchecked", () =>
