@@ -5,8 +5,7 @@ import {
   AssistantMessage,
   GenerationOptions,
   type GenerationOptionsFields,
-  type LLMRequestInput,
-  type LLMRequest,
+  type TextRequest,
   Media,
   type MediaPart,
   Message,
@@ -16,6 +15,7 @@ import {
   UserMessage,
   TextPart,
   type StreamOptions,
+  type ToolDefinition,
 } from "@opencode/ai/effect"
 import type {
   SessionCompaction,
@@ -31,22 +31,30 @@ import type { Content } from "@opencode/schema/tool"
 import { Context, Effect, Layer, Option, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
 import { App } from "../app.js"
+import { Database } from "../database/database.js"
+import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
 import { Instructions } from "../instructions/index.js"
+import { Location } from "../location.js"
 import { Mime } from "../mime.js"
 import { Pdf } from "../pdf.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
+import { Project } from "../project.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
 import { SessionHookMessage } from "./hook-message.js"
 import { MediaLimit } from "./media-limit.js"
 import { SessionModelTransport } from "./model-transport.js"
+import { SessionProjectFallback } from "./project-fallback.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
+import { ToolState } from "./tool-state.js"
 import { type AttachmentPaths, toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionMessage } from "./message.js"
 
@@ -76,7 +84,7 @@ const ESTIMATE_ERROR = 0.15
 // Share of the window a turn leaves unused when its output limit is fitted to the room left. Providers count a few
 // tokens more than we do (chat template, tool schemas), and strict ones reject input plus output past the window.
 // Compaction sizes its summary against its own reserve instead.
-const WINDOW_HEADROOM = 0.01
+export const WINDOW_HEADROOM = 0.01
 // Never ask for less; only reachable with automatic compaction off, since it keeps the window from filling this far.
 const OUTPUT_TOKEN_MIN = 1_024
 
@@ -86,7 +94,7 @@ export type ExecuteError = Tool.Error | InteractionError
 
 export interface Prepared<Event = SessionRequest> {
   readonly event: Event
-  readonly request: LLMRequest
+  readonly request: TextRequest
   readonly options: StreamOptions
   /** Provide around the call: the WebSocket pool and this request's plugin taps, when it uses WebSocket. */
   readonly context?: Context.Context<never>
@@ -102,9 +110,12 @@ export interface Input {
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
   readonly tools?: Tool.Snapshot
+  /** Tools the messages add partway through (see `baseTranscript`), which calls may use besides the leading ones. */
+  readonly added?: ReadonlyArray<ToolDefinition>
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionHookMessage.RequestMessage>
-  readonly toolChoice?: LLMRequestInput["toolChoice"]
+  /** Stored sequence numbers by message ID, for in-place tool updates. Only primary requests record new ones. */
+  readonly messageSeqs?: ReadonlyMap<string, number>
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
   /** Prompt size, measured by the provider or estimated. The default output limit leaves room for it. */
@@ -138,21 +149,29 @@ interface History {
   /** Reasoning that later requests leave out or replay as text (the Session's dropped-thinking markers). */
   readonly dropped?: ReadonlyArray<CacheReplay.DroppedReasoning>
   readonly attachmentPaths?: AttachmentPaths
+  /** Tools offered before the message at index `at`; see `SessionContext.Selection.added`. */
+  readonly added?: { readonly tools: ReadonlyArray<ToolDefinition>; readonly at: number }
 }
 
 export const replay = (input: History) => {
   // Dropped reasoning leaves the history before the request builder converts it.
   input = { ...input, messages: CacheReplay.apply(input.messages, input.model.ref, input.dropped) }
   const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
+  const added = input.added
   return {
     metadataKey,
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
-    messages: input.messages.flatMap((message) =>
-      toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
-        (item): SessionHookMessage.RequestMessage =>
-          message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
+    messages: input.messages.flatMap((message, index): SessionHookMessage.RequestMessage[] => [
+      ...(added && index === added.at ? [Message.make(Message.tools({ add: added.tools }))] : []),
+      ...toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
+        (item): SessionHookMessage.RequestMessage => {
+          const next =
+            message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata }
+          if (message.type === "user" && message.files?.length) SessionProjectFallback.attachFiles(next, message.files)
+          return next
+        },
       ),
-    ),
+    ]),
   }
 }
 
@@ -191,7 +210,8 @@ const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
 // Which APIs can carry audio and video at all; whether a model accepts them comes from its input modalities. Other
 // APIs reject them, even for a model that lists the modality (e.g. a Gemini model behind an OpenAI Chat-compatible route).
-const AUDIO_APIS = new Set(["generate-content", "interactions", "responses"])
+// "ai-sdk" covers every AI SDK package: the adapter sends audio as a file part, and the package encodes it.
+const AUDIO_APIS = new Set(["generate-content", "interactions", "responses", "ai-sdk"])
 const VIDEO_APIS = new Set(["generate-content", "interactions"])
 
 type MediaUpdate = string | { readonly mime: string } | undefined
@@ -229,15 +249,16 @@ const unsupportedMedia = (
     if (detected !== undefined) mime = detected
   }
   const apis = modality === "audio" ? AUDIO_APIS : modality === "video" ? VIDEO_APIS : undefined
-  const unsupported =
-    !capabilities.input.some((item) => item.startsWith(modality)) ||
-    (apis !== undefined && api !== undefined && !apis.has(api))
-      ? modality
-      : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
-        ? mime
-        : undefined
+  const unsupported = !capabilities.input.some((item) => item.startsWith(modality))
+    ? modality
+    : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
+      ? mime
+      : undefined
   if (unsupported)
     return `ERROR: Cannot read ${label} (this model does not support ${unsupported} input). Inform the user.`
+  // The model accepts the modality, but the API it is served through cannot carry it.
+  if (apis !== undefined && api !== undefined && !apis.has(api))
+    return `ERROR: Cannot read ${label} (the ${api} API does not support ${modality} input). Inform the user.`
   // Providers reject a PDF that needs a password, and the stored one would fail every later turn.
   const bytes = modality === "pdf" ? media.data() : undefined
   if (bytes && Pdf.needsPassword(bytes))
@@ -271,11 +292,10 @@ const mapChanged = <T>(items: ReadonlyArray<T>, map: (item: T) => T): ReadonlyAr
 
 /** Replaces media with text or a repaired MIME type; messages without changes are returned unchanged. */
 const replaceMedia = (
-  messages: LLMRequest["messages"],
+  messages: TextRequest["messages"],
   replace: (media: {
     mime: string
     name: string | undefined
-    bytes: () => number
     inline:
       | { readonly kind: "base64"; readonly data: string }
       | { readonly kind: "bytes"; readonly data: Uint8Array }
@@ -294,7 +314,6 @@ const replaceMedia = (
     const update = replace({
       mime: part.media.mediaType,
       name: part.filename,
-      bytes: () => mediaBytes(part.media),
       inline,
       data: () =>
         source.type === "bytes"
@@ -317,7 +336,6 @@ const replaceMedia = (
       const update = replace({
         mime: item.mime,
         name: item.name,
-        bytes: () => item.uri.length,
         inline: base64 === undefined ? undefined : { kind: "base64", data: base64 },
         data: () => (base64 === undefined ? undefined : Buffer.from(base64, "base64")),
       })
@@ -352,7 +370,7 @@ const replaceMedia = (
 }
 
 export const unsupportedParts = (
-  messages: LLMRequest["messages"],
+  messages: TextRequest["messages"],
   capabilities: Model.Capabilities,
   provider?: string,
   api?: string,
@@ -367,7 +385,7 @@ const removedNote = (media: { mime: string; name: string | undefined }) => {
   return `[This ${label} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`
 }
 
-const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, size: number) => void) => {
+const forEachMedia = (messages: TextRequest["messages"], visit: (mime: string, size: number) => void) => {
   for (const message of messages) {
     for (const part of message.content) {
       if (part.type === "media") {
@@ -383,7 +401,7 @@ const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, si
 }
 
 /** Counts sendable media parts per kind and sums their inline byte size in `boundMedia` units. */
-export const measureMedia = (messages: LLMRequest["messages"]) => {
+export const measureMedia = (messages: TextRequest["messages"]) => {
   const counts = { image: 0, pdf: 0, video: 0, audio: 0 }
   let bytes = 0
   forEachMedia(messages, (mime, size) => {
@@ -396,7 +414,7 @@ export const measureMedia = (messages: LLMRequest["messages"]) => {
 }
 
 /** Keeps the newest media within default and learned budgets, replacing older items with a note to read them again. */
-export const boundMedia = (messages: LLMRequest["messages"], overrides?: MediaLimit.Bounds) => {
+export const boundMedia = (messages: TextRequest["messages"], overrides?: MediaLimit.Bounds) => {
   const base = bound(
     bound(
       messages,
@@ -423,36 +441,54 @@ export const boundMedia = (messages: LLMRequest["messages"], overrides?: MediaLi
     )
   }, base)
   if (overrides.totalBytes === undefined) return counted
+  // This trigger is only just below a rejected size, so a retry must reach the target even within a new batch.
   return bound(
     counted,
     (mime) => mediaKind(mime) !== undefined,
     { bytes: overrides.totalBytes.trigger },
     { bytes: overrides.totalBytes.target },
+    false,
   )
 }
 
 type Budget = { readonly bytes: number; readonly count?: number }
 
 const bound = (
-  messages: LLMRequest["messages"],
+  messages: TextRequest["messages"],
   matches: (mime: string) => boolean,
   trigger: Budget,
   target: Budget,
+  keepBatch = true,
 ) => {
   const sizes: Array<number> = []
-  forEachMedia(messages, (mime, size) => {
-    if (matches(mime)) sizes.push(size)
-  })
+  // For each item, the first item of its batch: the media sent together after an assistant message.
+  const starts: Array<number> = []
+  let start = 0
+  for (const message of messages) {
+    forEachMedia([message], (mime, size) => {
+      if (!matches(mime)) return
+      sizes.push(size)
+      starts.push(start)
+    })
+    if (message.role === "assistant") start = sizes.length
+  }
   if (sizes.length === 0) return messages
   // Replay the media in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
   // A new item then moves the cut only every (trigger - target) instead of on every request, so the replaced prefix,
   // and with it the provider's prompt cache, stays the same between cuts.
+  // The model has not seen the item's own batch yet, so with `keepBatch` a cut stops there while the batch
+  // is within the trigger.
   let cut = 0
   let kept = 0
+  let batch = 0
   for (let index = 0; index < sizes.length; index++) {
+    const first = starts[index]!
+    batch = (first === index ? 0 : batch) + sizes[index]!
     kept += sizes[index]!
     if (kept <= trigger.bytes && index + 1 - cut <= (trigger.count ?? Infinity)) continue
-    while (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity)) kept -= sizes[cut++]!
+    const fits = keepBatch && batch <= trigger.bytes && index + 1 - first <= (trigger.count ?? Infinity)
+    const end = fits ? first : index + 1
+    while (cut < end && (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity))) kept -= sizes[cut++]!
   }
   if (cut === 0) return messages
 
@@ -471,6 +507,12 @@ type Definitions = PluginHooks.Domains["session"]["context"]["tools"]
 
 /** Builds the model request for each session flow. Each entry runs its own plugin hook. */
 export interface Interface {
+  /** Apply provider routing and HTTP hooks to a prepared request without changing its prompt. */
+  readonly provider: (
+    scope: Omit<PluginHooks.Domains["session"]["model.request"], "baseURL" | "headers">,
+    projectID: Project.ID,
+    base: TextRequest,
+  ) => Effect.Effect<Pick<Prepared, "request" | "options">>
   readonly primary: (input: Input) => Effect.Effect<Prepared<SessionContext>>
   readonly compaction: (input: Input) => Effect.Effect<Prepared<SessionCompaction>>
   readonly generate: (input: Input) => Effect.Effect<Prepared<SessionGenerate>>
@@ -479,7 +521,7 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionModelRequest") {}
 
-const replaceCodeModeParallel = (system: Array<SystemPart>): Array<SystemPart> => {
+const replaceCodeModeParallel = (system: ReadonlyArray<SystemPart>): ReadonlyArray<SystemPart> => {
   const first = system[0]
   if (first === undefined) return system
   const text = first.text.replace(SessionSystemPrompt.PARALLEL_TOOLS_LINE, SessionSystemPrompt.CODEMODE_PARALLEL_LINE)
@@ -494,8 +536,10 @@ export const layer = Layer.effect(
     const transport = yield* SessionModelTransport.Service
     const app = yield* App.Service
     const cache = Option.getOrUndefined(yield* Effect.serviceOption(SessionCache.Service))
+    const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
     const flags = Option.getOrUndefined(yield* Effect.serviceOption(Flag.Service))
     const mediaLimits = Option.getOrUndefined(yield* Effect.serviceOption(MediaLimit.Service))
+    const projectFallback = yield* SessionProjectFallback.make
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
@@ -517,16 +561,16 @@ export const layer = Layer.effect(
       )
       // Hooks see messages in hook shape; with none to run, the history isn't converted at all.
       const converted = yield* hooks.has("session", kind === "primary" ? "context" : kind, model.ref.providerID)
-      // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
-      // because their reasoning is hard to budget.
+      // Hooks see the default output limit and may change or remove it. Titles keep the provider default, because their
+      // reasoning is hard to budget.
       const shaped = yield* shape(
         {
           sessionID: session.id,
           model: model.ref,
           system: input.system,
-          messages: converted ? input.messages.map(SessionHookMessage.toHook) : input.messages,
+          messages: converted ? input.messages.map(SessionHookMessage.enter) : input.messages,
           options:
-            kind === "primary"
+            kind === "primary" || kind === "generate"
               ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }
               : kind === "compaction"
                 ? { maxTokens: outputLimit(model.limit, input.inputTokens) }
@@ -543,11 +587,48 @@ export const layer = Layer.effect(
           return t ? [[name, { ...t, description: d.description, inputSchema: d.input }] as const] : []
         }),
       )
+      const executable =
+        input.added === undefined || input.added.length === 0
+          ? hooked
+          : new Map([...hooked, ...input.added.map((definition) => [definition.name, definition] as const)])
+      const offered = Array.from(hooked, ([name, t]) => ({ ...t, name }))
+      const preparedMessages = boundMedia(
+        unsupportedParts(
+          // Strip the stored metadata hooks could read, so it never reaches the provider.
+          (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map((message) => {
+            const { metadata, ...rest } = message
+            return metadata === undefined ? message : Message.make(rest)
+          }),
+          model.capabilities,
+          model.model.provider,
+          model.model.api.name,
+        ),
+        mediaLimits?.bounds(session.id, model),
+      )
+      // Fork: where the prompt-cache ledger keeps the Session's tools (`CacheTools.apply` below), it alone does.
+      const tracked =
+        cache === undefined &&
+        database !== undefined &&
+        input.messageSeqs !== undefined &&
+        (model.model.capabilities?.tools?.updates?.length ?? 0) > 0
+          ? yield* ToolState.apply({
+              db: database.db,
+              sessionID: session.id,
+              model: `${model.ref.providerID}/${model.ref.id}`,
+              tools: offered,
+              messages: preparedMessages,
+              seqs: input.messageSeqs,
+              persist: kind === "primary",
+            })
+          : undefined
       const fullCodeMode = flags !== undefined && (yield* flags.enabled("full_codemode"))
+      // Follow the tracked baseline (including step 1) so adding, removing, or renaming execute doesn't flip the cached prompt.
+      const hasExecute = tracked
+        ? tracked.tools.some((t) => t.name === "execute")
+        : Array.from(hooked.values()).some((t) => t.name === "execute")
+      // Fork: with the ledger, the line waits for the tools it keeps, below.
       const system =
-        fullCodeMode && Array.from(hooked.values()).some((t) => t.name === "execute")
-          ? replaceCodeModeParallel(shaped.system)
-          : shaped.system
+        cache === undefined && fullCodeMode && hasExecute ? replaceCodeModeParallel(shaped.system) : shaped.system
       const entries = Object.entries(shaped.options)
       const generation = Object.fromEntries(
         entries.filter(([k]) => Object.hasOwn(GenerationOptions.fields, k)),
@@ -563,10 +644,7 @@ export const layer = Layer.effect(
             "x-session-affinity": affinity,
             "X-Session-Id": affinity,
             ...(session.parentID ? { "x-parent-session-id": session.parentID } : {}),
-            "User-Agent": App.useragent(app),
-            "x-opencode-project": session.projectID,
             "x-opencode-session": affinity,
-            "x-opencode-client": app.name,
           },
           fetch: model.fetch,
         },
@@ -574,21 +652,8 @@ export const layer = Layer.effect(
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: CacheRequest.cache(model, kind, session),
         system,
-        messages: boundMedia(
-          unsupportedParts(
-            // Strip the stored metadata hooks could read, so it never reaches the provider.
-            (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map((message) => {
-              const { metadata, ...rest } = message
-              return metadata === undefined ? message : Message.make(rest)
-            }),
-            model.capabilities,
-            model.model.provider,
-            model.model.api.name,
-          ),
-          mediaLimits?.bounds(session.id, model),
-        ),
-        tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
-        toolChoice: input.toolChoice,
+        messages: tracked ? tracked.messages : preparedMessages,
+        tools: tracked ? tracked.tools : offered,
         ...generation,
         native: Object.keys(native).length === 0 ? undefined : native,
         // Only where opencode can check the binding itself; elsewhere the protocol default stays.
@@ -597,66 +662,19 @@ export const layer = Layer.effect(
           : {}),
       })
 
-      const baseURL = base.model.api.baseURL
+      const projectID = yield* projectFallback.resolve(session.id, session.projectID, input.messages)
       // Hooks see a dry run, so they can skip work only a sent request needs (minting a token, metering).
-      const dryRun = input.dryRun ? { dryRun: true } : {}
-      const modelHook = yield* hooks.trigger("session", "model.request", {
-        ...scope,
-        ...dryRun,
-        baseURL,
-        headers: { ...base.http?.headers },
-      })
-      const built = CacheRequest.summarizedThinking({
-        ...base,
-        model:
-          modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
-            ? { ...base.model, api: base.model.api.with({ baseURL: modelHook.baseURL }) }
-            : base.model,
-        http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
-      })
+      const prepared = yield* provider({ ...scope, ...(input.dryRun ? { dryRun: true } : {}) }, projectID, base)
       // The tools the Session declared stay the leading ones, and a changed tool is sent as a change in place.
-      const request = yield* CacheTools.apply(
+      const kept = yield* CacheTools.apply(
         { cache, kind, sessionID: session.id, reply: input.cacheKey, dryRun: input.dryRun },
-        built,
+        CacheRequest.summarizedThinking(prepared.request),
       )
-      const hasHttpHooks =
-        (yield* hooks.has("session", "http.request", model.ref.providerID)) ||
-        (yield* hooks.has("session", "http.response", model.ref.providerID))
-      const http: StreamOptions["http"] = hasHttpHooks
-        ? (req, handler) =>
-            Effect.gen(function* () {
-              const request = yield* HttpClientRequest.toWeb(req)
-              const before = yield* hooks.trigger("session", "http.request", {
-                ...scope,
-                ...dryRun,
-                request,
-                response: undefined,
-              })
-              const reply = (sent: HttpClientRequest.HttpClientRequest, response: Response) =>
-                hooks
-                  .trigger("session", "http.response", { ...scope, request: before.request, response })
-                  .pipe(Effect.map((after) => HttpClientResponse.fromWeb(sent, after.response)))
-              if (before.response) return yield* reply(HttpClientRequest.fromWeb(before.request), before.response)
-              // A hook that kept the request object cannot have replaced its body, so the original body is sent as is.
-              // Reading it back would hold a second full copy of the request, screenshots included, for the whole call.
-              const sent =
-                before.request === request
-                  ? HttpClientRequest.setBody(HttpClientRequest.fromWeb(request), req.body)
-                  : before.request.body
-                    ? HttpClientRequest.bodyUint8Array(
-                        HttpClientRequest.fromWeb(before.request),
-                        new Uint8Array(yield* Effect.promise(() => before.request.clone().arrayBuffer())),
-                        before.request.headers.get("content-type") ?? undefined,
-                      )
-                    : HttpClientRequest.fromWeb(before.request)
-              const res = yield* handler(sent)
-              const response = new Response(
-                [204, 205, 304].includes(res.status) ? null : yield* Stream.toReadableStreamEffect(res.stream),
-                { status: res.status, headers: res.headers },
-              )
-              return yield* reply(sent, response)
-            })
-        : undefined
+      // Adding or removing `execute` later must not change the cached prompt, so the leading tools decide its line.
+      const request =
+        cache !== undefined && fullCodeMode && kept.tools.some((tool) => tool.name === "execute")
+          ? { ...kept, system: replaceCodeModeParallel(kept.system) }
+          : kept
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
       // which transport actually carries the request, so both hook families are always offered.
       const interceptor: SessionModelTransport.Interceptor | undefined =
@@ -686,10 +704,10 @@ export const layer = Layer.effect(
       const wire = CacheRequest.wire({ request, credential: model.credential, kind, session, model, cache, input })
 
       return {
-        event: system === shaped.system ? shaped : { ...shaped, system },
+        event: request.system === shaped.system ? shaped : { ...shaped, system: [...request.system] },
         request,
         options: wire.options({
-          ...(http ? { http } : {}),
+          ...prepared.options,
           ...(interceptor
             ? {
                 webSocket: {
@@ -706,11 +724,67 @@ export const layer = Layer.effect(
         // can also rethrow them wrapped in a Tool.Error.
         executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
           tools
-            .execute({ ...call, definitions: hooked })
+            .execute({ ...call, definitions: executable })
             .pipe(
               Effect.catchCauseFilter(ToolUserStop.interactionFromCause, (interaction) => Effect.fail(interaction)),
             ),
       }
+    })
+
+    const provider: Interface["provider"] = Effect.fnUntraced(function* (scope, projectID, base) {
+      const baseURL = base.model.api.baseURL
+      const modelHook = yield* hooks.trigger("session", "model.request", {
+        ...scope,
+        baseURL,
+        headers: {
+          ...base.http?.headers,
+          "User-Agent": App.useragent(app),
+          "x-opencode-project": projectID,
+          "x-opencode-client": app.name,
+        },
+      })
+      const request = {
+        ...base,
+        model:
+          modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
+            ? { ...base.model, api: base.model.api.with({ baseURL: modelHook.baseURL }) }
+            : base.model,
+        http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
+      }
+      const hasHttpHooks =
+        (yield* hooks.has("session", "http.request", scope.model.providerID)) ||
+        (yield* hooks.has("session", "http.response", scope.model.providerID))
+      const http: StreamOptions["http"] = hasHttpHooks
+        ? (req, handler) =>
+            Effect.gen(function* () {
+              const request = yield* HttpClientRequest.toWeb(req)
+              const before = yield* hooks.trigger("session", "http.request", { ...scope, request, response: undefined })
+              const reply = (sent: HttpClientRequest.HttpClientRequest, response: Response) =>
+                hooks
+                  .trigger("session", "http.response", { ...scope, request: before.request, response })
+                  .pipe(Effect.map((after) => HttpClientResponse.fromWeb(sent, after.response)))
+              if (before.response) return yield* reply(HttpClientRequest.fromWeb(before.request), before.response)
+              // A hook that kept the request object cannot have replaced its body, so the original body is sent as is.
+              // Reading it back would hold a second full copy of the request, screenshots included, for the whole call.
+              const sent =
+                before.request === request
+                  ? HttpClientRequest.setBody(HttpClientRequest.fromWeb(request), req.body)
+                  : before.request.body
+                    ? HttpClientRequest.bodyUint8Array(
+                        HttpClientRequest.fromWeb(before.request),
+                        new Uint8Array(yield* Effect.promise(() => before.request.clone().arrayBuffer())),
+                        before.request.headers.get("content-type") ?? undefined,
+                      )
+                    : HttpClientRequest.fromWeb(before.request)
+              const res = yield* handler(sent)
+              const response = new Response(
+                [204, 205, 304].includes(res.status) ? null : yield* Stream.toReadableStreamEffect(res.stream),
+                { status: res.status, headers: res.headers },
+              )
+              return yield* reply(sent, response)
+            })
+        : undefined
+      return { request, options: http ? { http } : {} }
     })
 
     const agentHook =
@@ -723,6 +797,7 @@ export const layer = Layer.effect(
         })
 
     return Service.of({
+      provider,
       primary: (input) => prepare("primary", input, agentHook("context", input)),
       compaction: (input) => prepare("compaction", input, agentHook("compaction", input)),
       generate: (input) => prepare("generate", input, agentHook("generate", input)),
@@ -734,5 +809,18 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, SessionModelTransport.node, App.node, SessionCache.node, Flag.node, MediaLimit.node],
+  deps: [
+    PluginHooks.node,
+    SessionModelTransport.node,
+    App.node,
+    SessionCache.node,
+    Database.node,
+    Flag.node,
+    MediaLimit.node,
+    Location.node,
+    Project.node,
+    Environment.node,
+    FSUtil.node,
+    Global.node,
+  ],
 })

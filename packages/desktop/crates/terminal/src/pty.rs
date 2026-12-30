@@ -128,8 +128,8 @@ pub(crate) enum WorkerCmd {
     LinkAt { col: u16, row: u16, reply: Sender<Option<String>> },
     /// The selection as HTML.
     SelectionHtml(Sender<Option<String>>),
-    /// Drop the scrollback, keeping the screen.
-    ClearScrollback,
+    /// Clear the visible primary screen (keeping the active prompt row) and scrollback.
+    ClearScreen,
     /// A stream's program wrote this.
     Output(Vec<u8>),
     /// A stream's program exited.
@@ -523,9 +523,9 @@ impl TerminalSession {
         None
     }
 
-    /// Drops the scrollback in this window's view, keeping the screen (ED 3).
-    pub fn clear_scrollback(&self) {
-        self.inbox.send(WorkerCmd::ClearScrollback);
+    /// Clears the visible primary screen (keeping the active prompt row) and scrollback.
+    pub fn clear_screen(&self) {
+        self.inbox.send(WorkerCmd::ClearScreen);
     }
 
     /// The selection as HTML, its colours inline.
@@ -734,7 +734,7 @@ impl Screen {
     /// the hold timed out (1 s stalls redrawing a full screen at 60 Hz).
     pub(crate) fn feed(&mut self, mut bytes: &[u8], shared: &SharedState, waker: &Waker) {
         const END: &[u8] = b"\x1b[?2026l";
-        while let Some(at) = find_frame_end(bytes, END) {
+        while let Some(at) = memchr::memmem::find(bytes, END) {
             let (frame, rest) = bytes.split_at(at + END.len());
             self.core.feed(frame);
             if !self.core.render_held() {
@@ -781,16 +781,4 @@ impl Screen {
         }
         reply.send(()).ok();
     }
-}
-
-fn find_frame_end(bytes: &[u8], end: &[u8]) -> Option<usize> {
-    let mut from = 0;
-    while let Some(i) = bytes[from..].iter().position(|&b| b == 0x1b) {
-        let at = from + i;
-        if bytes[at..].starts_with(end) {
-            return Some(at);
-        }
-        from = at + 1;
-    }
-    None
 }

@@ -3,9 +3,9 @@
 //! draft. Focus leaving it for the draft keeps the preview to edit (`popover.close`); leaving
 //! it for anywhere else puts the draft back (`popover.dismiss`).
 
-use std::borrow::Cow;
-
+use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::popover::ViewportWindow;
+use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{Color, Cx, El, TextStyle, Transition, Tx, col, el, row, text};
 use session_view::composer::composer_fill;
 use session_view::palette::{Elevate as _, Pal};
@@ -26,19 +26,9 @@ const TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 /// A shell entry's title: the mono face at 440.
 const SHELL_TITLE: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(16.0).tracking(-0.04);
 
-/// Trims and lowercases `query`, borrowing it without allocating when it is already lowercase ASCII.
-fn fold_query(query: &str) -> Cow<'_, str> {
-    let trimmed = query.trim();
-    if trimmed.is_ascii() && !trimmed.as_bytes().iter().any(u8::is_ascii_uppercase) {
-        Cow::Borrowed(trimmed)
-    } else {
-        Cow::Owned(trimmed.to_lowercase())
-    }
-}
-
 /// Collects matching `(index, text)` history entries, newest first, mapped by `map`.
 fn collect_matching<'a, T>(host: &'a dyn SuggestionsHost, query: &str, mut map: impl FnMut(usize, &'a str) -> T) -> Vec<T> {
-    let query = fold_query(query);
+    let query = lower_query(query.trim());
     let entries = host.prompts().entries(host.shell_mode());
     let mut out = if query.is_empty() { Vec::with_capacity(entries.len()) } else { Vec::new() };
     for (i, entry) in entries.iter().enumerate() {
@@ -81,21 +71,19 @@ pub(super) fn has_history_id(host: &dyn SuggestionsHost, query: &str, id: &str) 
     let Some(entry) = host.prompts().entries(host.shell_mode()).get(index) else {
         return false;
     };
-    let query = fold_query(query);
+    let query = lower_query(query.trim());
     contains_fold(&entry.text, &query)
 }
 
-/// `hay.to_lowercase().contains(needle_lower)` for an already-lowercased `needle_lower`: a
-/// zero-alloc ASCII byte scan when both are ASCII, the Unicode lowercase otherwise.
-fn contains_fold(hay: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        let nb = needle_lower.as_bytes();
-        return hay.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
-    }
-    hay.to_lowercase().contains(needle_lower)
+/// The first (newest) matching history row ID for `query`, stopping at the first match instead of
+/// scanning every entry or allocating the full ID list.
+pub(super) fn first_history_id(host: &dyn SuggestionsHost, query: &str) -> Option<String> {
+    let query = lower_query(query.trim());
+    host.prompts()
+        .entries(host.shell_mode())
+        .iter()
+        .enumerate()
+        .find_map(|(i, entry)| contains_fold(&entry.text, &query).then(|| format!("history:{i}")))
 }
 
 struct PreparedHistory<'a> {
@@ -113,7 +101,7 @@ fn prepare_history_view<'a>(host: &'a dyn SuggestionsHost, p: &Pal, boundary: Op
     let active = list.active.id();
     let active_index = active.and_then(parse_history_id);
     let font = if host.shell_mode() { SHELL_TITLE } else { TITLE };
-    let lit = if p.dark { Color::WHITE.alpha(0.10) } else { p.hover };
+    let lit = if opencode_ui::glass::is_active() { p.row_active } else if p.dark { Color::WHITE.alpha(0.10) } else { p.hover };
     let limit = max_height(boundary.unwrap_or(2.0 * 320.0), true, true);
     let list_h = (rows.len().max(1) as f32 * ROW_H).min(limit - 2.0 * PAD - 28.0);
     Some(PreparedHistory { rows, active, active_index, font, lit, list_h })
@@ -128,8 +116,7 @@ fn on_pick(host: &mut dyn SuggestionsHost, id: &str, tx: &mut Tx) {
 }
 
 fn row_shell(p: &Pal, id: &str, title: String, font: TextStyle, is_active: bool, lit: Color) -> El {
-    row()
-        .key(format!("history-row-{id}"))
+    with_prefixed_key("history-row-", id, |k| row().key(k))
         .role("option")
         .label(title.clone())
         .focus_selected(is_active)
@@ -162,20 +149,23 @@ fn frame_shell(p: &Pal, width: f32, list_h: f32, search: El, row_els: Vec<El>, w
         // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
         viewport = viewport.on_scroll_offset(|_| {});
     }
-    col()
-        .elevate(p.raised)
+    let base = col()
         .key("history")
         .above("composer", 8.0)
         .w(width)
         .padding(PAD)
         .radius(10.0)
-        .fill(composer_fill(p))
         .clip_soft(0.0)
         .transition(Transition::none())
         .preserve_focus_on_press(true)
         .child(search)
         // `MenuScroll` (`editor.tsx:1314`).
-        .child(scroller("history-scroll").bar(Bar::MenuScroll).build::<()>(p, viewport, items))
+        .child(scroller("history-scroll").bar(Bar::MenuScroll).build::<()>(p, viewport, items));
+    if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        base.elevate(p.raised).fill(composer_fill(p))
+    }
 }
 
 pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El> {
@@ -194,7 +184,7 @@ pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<
     let mut skipped: Option<(usize, usize)> = None;
     let flush_gap = |out: &mut Vec<El>, skipped: &mut Option<(usize, usize)>| {
         if let Some((first, n)) = skipped.take() {
-            out.push(el().key(format!("history-gap-{first}")).w_full().h(n as f32 * ROW_H).transition(Transition::none()));
+            out.push(with_u64_key("history-gap-", first as u64, |k| el().key(k)).w_full().h(n as f32 * ROW_H).transition(Transition::none()));
         }
     };
     for (idx, &(entry_idx, title)) in prepared.rows.iter().enumerate() {

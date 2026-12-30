@@ -2,9 +2,11 @@
 
 mod dispatch;
 mod fast_keys;
+mod flight;
 mod focus;
 mod root_cache;
 mod tabs_stamp;
+pub(crate) use flight::{hold_header_side_slot, leaving_panel_w, main_focus_view};
 pub(crate) use focus::{
     blur_side_focus, disarm_close_guard, hydrate_reopened_split_review, on_window_press,
     sync_main_focus,
@@ -25,8 +27,6 @@ use session_view::palette::Pal;
 use crate::{App, Route};
 
 pub(crate) static SIDE: Slot<SideState> = Slot::new();
-
-
 
 /// Untracked O(1) verification that `App::poll_plugins`'s cached `watched_stamp` still equals
 /// `expected` (covering projects, review state, server links, sessions, permissions, theme, etc.)
@@ -153,33 +153,35 @@ impl PanelsHost for App {
         crate::plugin_host::ui::panels::needs_drag_bucket_commits(self, pane)
     }
 
-    fn dock_placement(&self) -> DockPlacement {
-        self.settings.terminal_placement
-    }
-
     fn shared_side_panel(&self) -> bool {
         self.settings.shared_side_panel
     }
 
     fn panel_chrome(&self) -> PanelChrome {
         let c = crate::view::chrome();
+        let focused = crate::shell::focus_mode::is_active(self);
+        let lead_inset = if focused && c.sidebar_header() {
+            let open = *self.sidebar_open;
+            let ts = c.toggle_space(open || !self.shows_sidebar());
+            if ts > 0.0 { ts + 6.0 } else if !self.shows_sidebar() && c.lights_end > 0.0 { (c.lights_end - 8.0).max(0.0) } else { 0.0 }
+        } else {
+            0.0
+        };
         let mut h = DefaultHasher::new();
-        (
-            c.lights_end.to_bits(),
-            c.row_h.to_bits(),
-            c.row_pad.to_bits(),
-            c.caption_w.to_bits(),
-            c.hairline.to_bits(),
-            std::mem::discriminant(&c.layout),
-            c.narrow,
-            c.bottom,
-        )
-            .hash(&mut h);
-        PanelChrome {
-            top: c.top(),
-            foot: c.foot(),
-            stamp: h.finish(),
-        }
+        (c.lights_end.to_bits(), c.row_h.to_bits(), c.row_pad.to_bits(), c.caption_w.to_bits(), c.hairline.to_bits(), std::mem::discriminant(&c.layout), c.narrow, c.bottom, lead_inset.to_bits(), focused).hash(&mut h);
+        PanelChrome { top: c.top(), foot: c.foot(), lead_inset, stamp: h.finish() }
+    }
+
+    fn timeline_hidden(&self) -> bool {
+        crate::shell::focus_mode::is_active(self)
+    }
+
+    fn layout_tray(&self) -> bool {
+        self.settings.full_panel()
+    }
+
+    fn panel_header_window_drag(&self) -> bool {
+        crate::view::chrome().sidebar_header()
     }
 
     fn composer_focused_untracked(&self) -> bool {
@@ -219,14 +221,6 @@ impl PanelsHost for App {
         crate::plugin_host::blur_fields(self);
     }
 
-    fn resolve_closed_icon(&self, key: &str, name: Option<&str>) -> rune::IconSource {
-        let Some(name) = name else {
-            return opencode_feature_panels::icon_by_name(None).into();
-        };
-        let plugin = key.split_once(':').map_or("", |(p, _)| p);
-        crate::plugin_host::icons::resolve(plugin, name)
-    }
-
     fn plugin_surfaces_version(&self) -> u64 {
         if let PollSurfaces::Ready(ver, sv) = POLL_SURFACES.get() {
             POLL_SURFACES.set(PollSurfaces::Empty);
@@ -252,7 +246,9 @@ impl PanelsHost for App {
 
     fn panel_tabs_stamp(&self) -> u64 { tabs_stamp::panel_tabs_stamp(self) }
     fn panel_end_slots_version(&self) -> u64 { crate::plugin_host::panel_end_slots_version(self) }
-    fn panel_end_slots(&self, p: &Pal, sid: &str, pane: SessionPane) -> Vec<El> { crate::plugin_host::panel_end_slots(self, p, sid, pane) }
+    fn panel_end_slots(&self, p: &Pal, sid: &str, pane: SessionPane) -> Vec<El> {
+        crate::plugin_host::panel_end_slots(self, p, sid, pane)
+    }
     fn panel_new_slots(&self, p: &Pal, sid: &str, pane: SessionPane, w: f32) -> Vec<El> { crate::plugin_host::panel_new_slots(self, p, sid, pane, w) }
     fn panel_new_list_slots(&self, p: &Pal, sid: &str, pane: SessionPane, w: f32) -> Vec<El> { crate::plugin_host::panel_new_list_slots(self, p, sid, pane, w) }
 
@@ -347,7 +343,7 @@ impl PanelsHost for App {
     }
 
     fn on_side_visibility_changed(&mut self, tx: &mut Tx) {
-        if !self.side_open() { crate::files::split::cancel_review_opens(self); crate::files::split::cancel_file_opens(self, None); }
+        if !self.side_open() { crate::shell::focus_mode::on_side_closed(self, tx); crate::files::split::cancel_review_opens(self); crate::files::split::cancel_file_opens(self, None); }
         if !self.side_open() && !self.bottom_open() { crate::terminal::split::cancel_pending_opens(self, "Terminal panel hidden"); }
         self.sync_visible_browser_tabs();
         trim_panel_root_cache(self, false);
@@ -413,7 +409,7 @@ impl App {
     }
 
     pub fn dock_placement(&self) -> DockPlacement {
-        PanelsHost::dock_placement(self)
+        self.settings.terminal_placement
     }
     pub fn show_pane_tab<R>(&mut self, tx: &mut Tx, show: impl FnOnce(&mut Self) -> R) -> R {
         show_pane_tab(self, tx, show)
@@ -553,11 +549,9 @@ impl App {
             }
         }
         let _guard = Guard(POLL_SURFACES.replace(PollSurfaces::Empty));
-        let changed = opencode_feature_panels::keys::poll_panels_deferred(
-            self,
-            tx,
-            defer_route_settle,
-        );
+        let changed = crate::plugin_host::with_surface_version_cache(|| {
+            opencode_feature_panels::keys::poll_panels_deferred(self, tx, defer_route_settle)
+        });
         let next = if !changed && !defer_route_settle && side_quiet(self) {
             match self.panel_session_id() {
                 None => None,
@@ -704,6 +698,7 @@ impl App {
     }
 
     fwd_panels! {
+        pub fn panels_escape_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
         pub fn panels_ime(&mut self, ime: &Ime) -> bool;
         pub fn panels_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
         pub(crate) fn bottom_has_candidate(&self) -> bool = dock;
@@ -736,8 +731,10 @@ impl Feature<App> for PanelsFeature {
             .register_slot(&fast_keys::PANELS_POLL_CLEAN)
             .register_slot(&fast_keys::PLUGIN_WATCHED_STAMP)
             .register_slot(&crate::session_cost::COST_BUMPS);
+        flight::register_slot(builder);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.panel_menus")
+                .with_is_open(|s| !matches!(s.kernel.slots.get(&SIDE).menu, SideMenu::Closed))
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     view::context_menus(s, p)
@@ -746,6 +743,7 @@ impl Feature<App> for PanelsFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.panel_drag")
+                .with_is_open(|s| matches!(s.kernel.slots.get(&SIDE).pane_drag.state, drag::PaneDragState::Dragging { .. }))
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     drag::layer(s, p).into_iter().collect()
@@ -756,7 +754,7 @@ impl Feature<App> for PanelsFeature {
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "side",
-                opencode_i18n::key!("command.review.toggle"),
+                opencode_i18n::key!("rune.panel.toggle"),
                 crate::commands::order::SIDE,
                 |s, tx| s.toggle_side_region(tx),
             )

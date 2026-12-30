@@ -2,6 +2,8 @@
 //! `speed.ts`, `preset-store.ts`, `preset-menu.tsx`, `opencode#69456`).
 
 pub mod actions;
+pub mod details;
+mod free;
 pub mod keys;
 pub mod list;
 mod reorder;
@@ -10,17 +12,17 @@ pub mod store;
 pub mod tune;
 pub mod view;
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 
 use opencode_kit::model::{Model, ModelPromotion};
+use opencode_search::case_fold::lower_query;
 use rune::Icon;
 
 /// Presets a number key (`Mod+1..9` in the menu, `Alt+1..9` globally) can reach.
 pub const PRESET_SLOTS: usize = 9;
 
 /// Effort levels lowest first. A catalog's other variant names list after these, by name.
-const EFFORT_ORDER: [&str; 8] = ["none", "thinking", "minimal", "low", "medium", "high", "xhigh", "max"];
+const EFFORT_ORDER: [&str; 9] = ["off", "none", "thinking", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Rune's Inline speed mark. Keep the same solid silhouette even when the toggle is off.
 pub static BOLT: Icon = Icon {
@@ -130,18 +132,6 @@ pub fn effort_scale<'a>(variants: impl IntoIterator<Item = &'a str>) -> Vec<Stri
     out
 }
 
-/// Step between advertised levels, stopping at either end. A model with no known
-/// starting level enters the scale from the end indicated by the first arrow.
-pub fn step_effort(scale: &[String], current: Option<&str>, delta: i32) -> Option<String> {
-    let last = scale.len().checked_sub(1)?;
-    let next = match scale.iter().position(|v| Some(v.as_str()) == current) {
-        Some(i) => i.saturating_add_signed(delta as isize).min(last),
-        None if delta < 0 => last,
-        None => 0,
-    };
-    Some(scale[next].clone())
-}
-
 /// A model's speeds in order: the slower ones, its standard speed (`None`), then the faster ones.
 pub fn ordered_speeds(speeds: &[Speed]) -> Vec<Option<String>> {
     let mut out = Vec::with_capacity(speeds.len() + 1);
@@ -188,19 +178,9 @@ fn join_words<'a>(words: impl Iterator<Item = &'a str>, cap: usize) -> String {
     out
 }
 
-/// `s.to_lowercase()`, borrowed when `s` is already lowercase ASCII (the common per-keystroke
-/// case); any uppercase or non-ASCII text takes the full Unicode `to_lowercase`.
-fn lowercase_cow(s: &str) -> Cow<'_, str> {
-    if s.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
-        Cow::Borrowed(s)
-    } else {
-        Cow::Owned(s.to_lowercase())
-    }
-}
-
 /// Splits a search query into an offer filter ("free" or any deal), if present, and remaining text.
 pub fn offer_query(query: &str) -> (Option<OfferFilter>, String) {
-    let lowered = lowercase_cow(query.trim());
+    let lowered = lower_query(query.trim());
     let offer_of_word = |w: &str| match w {
         "free" => Some(OfferFilter::Free),
         "deal" | "deals" | "offer" | "offers" | "sale" | "promo" => Some(OfferFilter::Any),
@@ -233,7 +213,7 @@ pub fn speed_query(query: &str) -> (Option<&'static [&'static str]>, String) {
         ("flex", &["flex"]),
         ("standby", &["standby"]),
     ];
-    let lowered = lowercase_cow(query.trim());
+    let lowered = lower_query(query.trim());
     let normalized = collapse_ultra_fast(&lowered);
     let match_word = |item: &str| -> Option<&'static [&'static str]> {
         SPEED_WORDS
@@ -329,22 +309,25 @@ pub fn bolts_of(speed: &str, offered: &[Speed]) -> u8 {
     }
 }
 
-fn comparable(value: &str) -> String {
+fn comparable_bytes(value: &str) -> impl Iterator<Item = u8> + '_ {
     let tail = value.rsplit('/').next().unwrap_or(value);
-    tail.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+    tail.bytes().filter(u8::is_ascii_alphanumeric).map(|b| b.to_ascii_lowercase())
+}
+
+fn same_comparable(a: &str, b: &str) -> bool {
+    comparable_bytes(a).eq(comparable_bytes(b))
 }
 
 /// The same model as each connected provider serves it, `model` included, in catalog order.
 pub fn same_models<'a>(model: &'a Model, catalog: &[&'a Model]) -> Vec<&'a Model> {
-    let id = comparable(model.id());
-    let name = comparable(&model.name);
+    let has_name = comparable_bytes(&model.name).next().is_some();
     catalog
         .iter()
         .copied()
         .filter(|item| {
             item.key == model.key
-                || comparable(item.id()) == id
-                || (!name.is_empty() && comparable(&item.name) == name)
+                || same_comparable(item.id(), model.id())
+                || (has_name && same_comparable(&item.name, &model.name))
         })
         .collect()
 }
@@ -369,96 +352,144 @@ pub fn payer_of(provider_id: &str, integration_id: Option<&str>, free: bool) -> 
     Payer::Key
 }
 
-/// Account grouping key (`accountOf` in `presets.ts`): `"go"`, `"console"`, `"free"`, or provider id.
-pub fn account_of(provider_id: &str, integration_id: Option<&str>, free: bool) -> String {
+/// Borrowed account grouping key (`accountOf` in `presets.ts`): `"go"`, `"console"`, `"free"`, or provider id.
+pub(crate) fn account_of_str<'a>(
+    provider_id: &'a str,
+    integration_id: Option<&str>,
+    free: bool,
+) -> &'a str {
     match payer_of(provider_id, integration_id, free) {
-        Payer::Go => "go".to_owned(),
-        Payer::Console => "console".to_owned(),
-        Payer::Free => "free".to_owned(),
-        Payer::Plan | Payer::Key => provider_id.to_owned(),
+        Payer::Go => "go",
+        Payer::Console => "console",
+        Payer::Free => "free",
+        Payer::Plan | Payer::Key => provider_id,
     }
 }
 
+/// Account grouping key (`accountOf` in `presets.ts`): `"go"`, `"console"`, `"free"`, or provider id.
+pub fn account_of(provider_id: &str, integration_id: Option<&str>, free: bool) -> String {
+    account_of_str(provider_id, integration_id, free).to_owned()
+}
+
 /// Console workspace providers are named `"Workspace / Provider"`; return the trailing provider name.
-pub fn provider_display_name(group: &str, integration_id: Option<&str>) -> String {
+pub fn provider_display_name<'a>(group: &'a str, integration_id: Option<&str>) -> &'a str {
     if integration_id == Some("opencode") {
-        group.rsplit(" / ").next().unwrap_or(group).to_owned()
+        group.rsplit(" / ").next().unwrap_or(group)
     } else {
-        group.to_owned()
+        group
     }
 }
 
 /// Display label for the account group heading (`accountName` in `preset-menu.tsx`).
 pub fn account_name(provider_id: &str, group: &str, integration_id: Option<&str>, free: bool) -> String {
-    match account_of(provider_id, integration_id, free).as_str() {
+    match account_of_str(provider_id, integration_id, free) {
         "console" => opencode_i18n::t!("model.presets.account.console").to_owned(),
         "free" => opencode_i18n::t!("model.presets.account.free").to_owned(),
-        _ => provider_display_name(group, integration_id),
+        _ => provider_display_name(group, integration_id).to_owned(),
     }
+}
+
+fn starts_with_ascii_ci(s: &str, prefix: &str) -> bool {
+    s.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
 }
 
 /// The icon ID of whoever makes a model, by the start of its family or ID (`makerOf` in `presets.ts`).
 pub fn maker_of(id: &str, family: Option<&str>) -> Option<&'static str> {
-    let tail = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
-    let fam = family.map(str::to_ascii_lowercase);
-    let names = [fam.as_deref(), Some(tail.as_str())];
-    for name in names.into_iter().flatten() {
-        if name.starts_with("claude") {
+    let tail = id.rsplit('/').next().unwrap_or(id);
+    for name in [family, Some(tail)].into_iter().flatten() {
+        let has = |prefix: &str| starts_with_ascii_ci(name, prefix);
+        if has("claude") {
             return Some("anthropic");
         }
-        if name.starts_with("gpt")
-            || name.starts_with("codex")
-            || name.starts_with("chatgpt")
-            || matches_o_series(name)
-        {
+        if has("gpt") || has("codex") || has("chatgpt") || matches_o_series(name) {
             return Some("openai");
         }
-        if name.starts_with("gemini") || name.starts_with("gemma") {
+        if has("gemini") || has("gemma") {
             return Some("google");
         }
-        if name.starts_with("grok") {
+        if has("grok") {
             return Some("xai");
         }
-        if name.starts_with("deepseek") {
+        if has("deepseek") {
             return Some("deepseek");
         }
-        if name.starts_with("kimi") || name.starts_with("moonshot") {
+        if has("kimi") || has("moonshot") {
             return Some("moonshotai");
         }
-        if name.starts_with("glm") {
+        if has("glm") {
             return Some("zhipuai");
         }
-        if name.starts_with("qwen") || name.starts_with("qwq") {
+        if has("qwen") || has("qwq") {
             return Some("alibaba");
         }
         if ["mistral", "codestral", "devstral", "magistral", "ministral", "pixtral"]
             .iter()
-            .any(|p| name.starts_with(p))
+            .any(|p| has(p))
         {
             return Some("mistral");
         }
-        if name.starts_with("llama") {
+        if has("llama") || has("muse") {
             return Some("meta");
         }
-        if name.starts_with("minimax") {
+        if has("mimo") {
+            return Some("xiaomi");
+        }
+        if has("nemotron") {
+            return Some("nvidia");
+        }
+        if has("longcat") {
+            return Some("meituan");
+        }
+        if has("inkling") {
+            return Some("thinkingmachines");
+        }
+        if has("beam") {
+            return Some("reflection");
+        }
+        if versioned(name, "step") {
+            return Some("stepfun");
+        }
+        if versioned(name, "hy") {
+            return Some("tencent");
+        }
+        if has("minimax") {
             return Some("minimax");
         }
-        if name.starts_with("nova") {
+        if has("nova") {
             return Some("nova");
         }
-        if name.starts_with("command") {
+        if has("command") {
             return Some("cohere");
         }
-        if name.starts_with("sonar") {
+        if has("sonar") {
             return Some("perplexity");
         }
     }
     None
 }
 
+/// `name` is `prefix` followed by a version (a digit, or a separator then a digit), as
+/// `step-3.5` or `hy3`, so short names don't catch words like `stepwise`.
+fn versioned(name: &str, prefix: &str) -> bool {
+    if !starts_with_ascii_ci(name, prefix) {
+        return false;
+    }
+    let rest = &name.as_bytes()[prefix.len()..];
+    let rest = match rest.first() {
+        Some(b'-' | b'_' | b' ' | b'.') => &rest[1..],
+        _ => rest,
+    };
+    rest.first().is_some_and(u8::is_ascii_digit)
+}
+
 fn matches_o_series(name: &str) -> bool {
     let bytes = name.as_bytes();
-    if bytes.len() < 2 || bytes[0] != b'o' || !matches!(bytes[1], b'1' | b'3' | b'4') {
+    if bytes.len() < 2
+        || !bytes[0].eq_ignore_ascii_case(&b'o')
+        || !matches!(bytes[1], b'1' | b'3' | b'4')
+    {
         return false;
     }
     bytes.get(2).is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')

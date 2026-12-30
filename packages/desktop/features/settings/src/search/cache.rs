@@ -56,9 +56,10 @@ impl PreppedEntry {
 pub(super) struct IndexStamp {
     locale: &'static str,
     overrides_ver: u64,
+    catalog_ver: u64,
+    leader_key: Option<String>,
     settings_bits: u8,
     pref_vis_hash: u64,
-    env_secrets: Option<bool>,
     local_server_disabled: bool,
     selected_server_key: ServerKey,
     active_server_key: ServerKey,
@@ -66,14 +67,16 @@ pub(super) struct IndexStamp {
     projects_hash: u64,
     plugin_pages_hash: u64,
     plugin_entries_hash: u64,
+    unicode_ready: bool,
 }
 
 struct StampRef<'a> {
     locale: &'static str,
     overrides_ver: u64,
+    catalog_ver: u64,
+    leader_key: Option<&'a str>,
     settings_bits: u8,
     pref_vis_hash: u64,
-    env_secrets: Option<bool>,
     local_server_disabled: bool,
     selected_server_key: &'a ServerKey,
     active_server_key: &'a ServerKey,
@@ -81,15 +84,17 @@ struct StampRef<'a> {
     projects_hash: u64,
     plugin_pages_hash: u64,
     plugin_entries_hash: u64,
+    unicode_ready: bool,
 }
 
 impl IndexStamp {
     fn matches(&self, other: &StampRef<'_>) -> bool {
         self.locale == other.locale
             && self.overrides_ver == other.overrides_ver
+            && self.catalog_ver == other.catalog_ver
+            && self.leader_key.as_deref() == other.leader_key
             && self.settings_bits == other.settings_bits
             && self.pref_vis_hash == other.pref_vis_hash
-            && self.env_secrets == other.env_secrets
             && self.local_server_disabled == other.local_server_disabled
             && self.selected_server_key == *other.selected_server_key
             && self.active_server_key == *other.active_server_key
@@ -97,6 +102,7 @@ impl IndexStamp {
             && self.projects_hash == other.projects_hash
             && self.plugin_pages_hash == other.plugin_pages_hash
             && self.plugin_entries_hash == other.plugin_entries_hash
+            && self.unicode_ready == other.unicode_ready
     }
 }
 
@@ -216,9 +222,12 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
     ensure_rest_hook();
     let locale = opencode_i18n::locale().id();
     let overrides_ver = overrides::version();
+    let catalog_ver = s.commands_catalog_version();
     let cfg = s.settings();
+    let leader_key = cfg.terminal_leader_key.as_deref();
     let settings_bits = u8::from(cfg.model_roles())
-        | (u8::from(crate::pages::experimental::mcp_apps_visible(s)) << 4);
+        | (u8::from(crate::pages::experimental::mcp_apps_visible(s)) << 4)
+        | (u8::from(crate::pages::extensions::remote_gui_plugins_visible(s)) << 5);
 
     let mut vh = DefaultHasher::new();
     for row in crate::preferences::all() {
@@ -229,7 +238,6 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
     let pref_vis_hash = vh.finish();
 
     let selected_server_key = &s.settings_pages().server.key;
-    let env_secrets = s.env_secrets_flag(selected_server_key);
     let local_server_disabled = s.local_server_disabled();
     let active_server_key = s.active_server_key();
 
@@ -280,12 +288,17 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
     };
     let (plugin_entries_hash, resolved_pages) = hash_plugin_search(s, plugin_search);
 
+    #[cfg(target_arch = "wasm32")]
+    let unicode_ready = opencode_search::has_unicode_ops();
+    #[cfg(not(target_arch = "wasm32"))]
+    let unicode_ready = true;
     let stamp_ref = StampRef {
         locale,
         overrides_ver,
+        catalog_ver,
+        leader_key,
         settings_bits,
         pref_vis_hash,
-        env_secrets,
         local_server_disabled,
         selected_server_key,
         active_server_key: &active_server_key,
@@ -293,8 +306,11 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
         projects_hash,
         plugin_pages_hash,
         plugin_entries_hash,
+        unicode_ready,
     };
-    if let Some(hit) = INDEX_CACHE.with_borrow(|slot| slot.as_ref().filter(|c| c.stamp.matches(&stamp_ref)).cloned()) {
+    if catalog_ver != 0
+        && let Some(hit) = INDEX_CACHE.with_borrow(|slot| slot.as_ref().filter(|c| c.stamp.matches(&stamp_ref)).cloned())
+    {
         return hit;
     }
 
@@ -318,9 +334,10 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
     let stamp = IndexStamp {
         locale,
         overrides_ver,
+        catalog_ver,
+        leader_key: leader_key.map(str::to_owned),
         settings_bits,
         pref_vis_hash,
-        env_secrets,
         local_server_disabled,
         selected_server_key: selected_server_key.clone(),
         active_server_key,
@@ -328,6 +345,7 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
         projects_hash,
         plugin_pages_hash,
         plugin_entries_hash,
+        unicode_ready,
     };
     let built = CachedIndex { stamp, entries };
     INDEX_CACHE.with_borrow_mut(|slot| *slot = Some(built.clone()));
@@ -338,7 +356,8 @@ pub(super) fn cached_index(s: &dyn SettingsHost) -> CachedIndex {
     cached_index_with(s, &Snapshot::default())
 }
 
-fn score_prepped(query: &str, items: &[PreppedEntry], include: impl Fn(&Entry) -> bool) -> Vec<(usize, u8)> {
+#[inline(never)]
+fn score_prepped(query: &str, items: &[PreppedEntry], include: &dyn Fn(&Entry) -> bool) -> Vec<(usize, u8)> {
     let value = normalize(query);
     if value.is_empty() {
         return Vec::new();
@@ -386,11 +405,22 @@ fn score_prepped(query: &str, items: &[PreppedEntry], include: impl Fn(&Entry) -
     scored
 }
 
+#[inline]
 pub(super) fn rank_cached(
     s: &dyn SettingsHost,
     query: &str,
     max: usize,
     include: impl Fn(&Entry) -> bool,
+) -> Vec<Entry> {
+    rank_cached_dyn(s, query, max, &include)
+}
+
+#[inline(never)]
+fn rank_cached_dyn(
+    s: &dyn SettingsHost,
+    query: &str,
+    max: usize,
+    include: &dyn Fn(&Entry) -> bool,
 ) -> Vec<Entry> {
     if query.trim().is_empty() || max == 0 {
         return Vec::new();
@@ -412,12 +442,12 @@ pub(super) fn shown_cached_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> (R
     let cached = cached_index_with(s, snap);
     if let Some(hit) = SHOWN_CACHE.with_borrow(|slot| {
         slot.as_ref()
-            .filter(|c| c.stamp == cached.stamp && c.query == query)
+            .filter(|c| cached.stamp.catalog_ver != 0 && c.stamp == cached.stamp && c.query == query)
             .map(|c| (Rc::clone(&c.list), c.more))
     }) {
         return hit;
     }
-    let scored = score_prepped(query, &cached.entries, |_| true);
+    let scored = score_prepped(query, &cached.entries, &|_: &Entry| true);
     let more = scored.len() > SHOWN;
     let top = &scored[..scored.len().min(SHOWN)];
     let mut order: Vec<&'static str> = Vec::new();

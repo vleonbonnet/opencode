@@ -27,6 +27,7 @@ import { SessionModelRequest } from "../model-request.js"
 import { SessionPrompt } from "../prompt.js"
 import { MAX_STEPS_PROMPT } from "../runner/llm.js"
 import { SessionRunnerModel } from "../runner/model.js"
+import { SessionSide } from "../side.js"
 import type { SessionSchema } from "../schema.js"
 import { CacheGate } from "./gate.js"
 import { CacheModel } from "./model.js"
@@ -260,17 +261,19 @@ const predict = Effect.fn("SessionPreflight.predict")(function* (input: {
         messages: loaded.messages,
         dropped: markers,
         attachmentPaths: loaded.attachmentPaths,
+        ...(loaded.added ? { added: { tools: loaded.added, at: SessionSide.ownStart(loaded.messages) } } : {}),
       })
       const prepared = yield* context.request.primary({
         session: loaded.session,
         agent: loaded.agent.id,
         model: loaded.model,
         tools: loaded.tools,
+        added: loaded.added,
         system: transcript.system,
         messages: stepLimitReached
           ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
           : transcript.messages,
-        toolChoice: stepLimitReached ? "none" : undefined,
+        messageSeqs: loaded.messageSeqs,
         webSocket: "session",
         inputTokens: SessionCompaction.estimatePrompt(loaded),
         dryRun: true,

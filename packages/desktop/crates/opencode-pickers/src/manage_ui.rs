@@ -8,6 +8,7 @@ use opencode_ui::model_paint::Event as PaintEvent;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover::{self as pop, MENU};
 use opencode_ui::style::{UI, UI_MED};
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key, with_stack_key_parts};
 use rune::{
     Align, Color, Drag, El, EscapeBand, Key, KeyEvent, Phase, PointerButton, Side, TextEdit,
     TextStyle, Transition, Tx, col, el, icon, row, text,
@@ -15,7 +16,8 @@ use rune::{
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHasher;
 
-use super::super::{Pickers, mark};
+use super::super::Pickers;
+use super::super::mark;
 use super::{ManageSection, ProviderMenu};
 
 pub(super) const MENU_KEYS: [&str; 2] = ["enable-all", "disable-all"];
@@ -226,6 +228,7 @@ fn activate_menu_item(
 pub(super) fn search_field_face(p: &Pal, search: &TextEdit) -> El {
     opencode_ui::style::field(search, UI)
         .key("manage-models-input")
+        .label_static(opencode_i18n::t!("dialog.model.search.placeholder"))
         .single_line()
         .grow(1.0)
         .shrink()
@@ -328,8 +331,7 @@ pub(super) fn section_menu_keys(pk: &Pickers, sec: &ManageSection<'_>) -> Vec<St
 #[inline(never)]
 pub(super) fn section_frame(p: &Pal, category: &str, header_el: El, rows_el: Option<El>) -> El {
     // `provider-model-group` (`settings.css`): `bg-layer-01`, 8 pt radius, inset 0.5 pt `border-muted`.
-    col()
-        .key(format!("manage-provider-{category}"))
+    with_prefixed_key("manage-provider-", category, |k| col().key(k))
         .w_full()
         .radius(8.0)
         .fill(p.layer1)
@@ -442,6 +444,7 @@ pub(super) fn header_trigger_face(p: &Pal, sec: &ManageSection<'_>, open: bool) 
             .map_or(sec.category.as_str(), |m| m.group.as_ref())
     };
     let first: &str = sec.models.first().map_or("", |m| m.key.as_ref());
+    let glyph = mark::mark(first);
     row()
         .key("trigger")
         .role("button")
@@ -460,7 +463,7 @@ pub(super) fn header_trigger_face(p: &Pal, sec: &ManageSection<'_>, open: bool) 
                 .center_y()
                 .shrink()
                 .min_w(0.0)
-                .child(icon(mark::mark(first), 16.0).color(p.icon))
+                .child(icon(glyph, 16.0).color(p.icon))
                 .child(
                     text(name.to_owned())
                         .font(UI_MED)
@@ -556,10 +559,14 @@ pub(super) fn finish_provider_menu(
 
 #[inline(never)]
 pub(super) fn gap_el(category: &str, first: usize, count: usize) -> El {
-    el().key(format!("manage-gap-{category}-{first}"))
-        .w_full()
-        .h(count as f32 * MANAGE_ROW_H)
-        .transition(Transition::none())
+    let mut first_buf = [0u8; 32];
+    let first_suffix = format_index_key(b"-", first, &mut first_buf);
+    with_stack_key_parts(&["manage-gap-", category, first_suffix.as_ref()], |k| {
+        el().key(k)
+    })
+    .w_full()
+    .h(count as f32 * MANAGE_ROW_H)
+    .transition(Transition::none())
 }
 
 #[inline(never)]
@@ -635,7 +642,7 @@ pub(super) fn paint_drag(pk: &mut Pickers, key: &str, shown: bool, d: &mut Drag,
             pk.catalog
                 .models
                 .find_key(key)
-                .is_some_and(|model| pk.visible(model) != visible)
+                .is_some_and(|model| super::is_model_visible(pk, model) != visible)
         })
     };
     if d.phase == Phase::Up
@@ -646,9 +653,7 @@ pub(super) fn paint_drag(pk: &mut Pickers, key: &str, shown: bool, d: &mut Drag,
     let Some(first) = effects.first() else {
         return tx.live_only();
     };
+    let visible = first.visible;
     tx.instant();
-    pk.prefs.set_visibility(
-        effects.iter().map(|effect| effect.key.as_str()),
-        first.visible,
-    );
+    pk.set_manage_shown(effects.into_iter().map(|effect| effect.key).collect(), visible);
 }

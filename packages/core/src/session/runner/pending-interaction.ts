@@ -14,7 +14,7 @@ export * as SessionPendingInteraction from "./pending-interaction.js"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { and, desc, eq } from "drizzle-orm"
 import { Cause, Effect, Exit } from "effect"
-import type { ToolCall } from "@opencode/ai/effect"
+import type { ToolCallEvent } from "@opencode/ai/effect"
 import { Bus } from "../../bus.js"
 import { Database } from "../../database/database.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
@@ -57,7 +57,7 @@ const stoppedByOpenCode = (exit: Exit.Exit<unknown, unknown>, interruption: Inte
  */
 export const hold = (
   publisher: { readonly hold: (id: string) => void },
-  runs: ReadonlyArray<{ readonly call: ToolCall }>,
+  runs: ReadonlyArray<{ readonly call: ToolCallEvent }>,
   exits: ReadonlyArray<Exit.Exit<unknown, unknown>>,
   input: { readonly isLocationClosed: () => boolean; readonly interruption?: () => Interruption },
 ): ReadonlySet<string> => {

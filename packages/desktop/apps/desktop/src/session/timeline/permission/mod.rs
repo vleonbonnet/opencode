@@ -63,6 +63,22 @@ impl ServerSent {
         }
     }
 
+    /// Whether [`Self::remove`] would mutate `by_server` for `(server, id)` (including pruning a
+    /// stale empty [`Sent`] bucket left behind by `for_server_mut`).
+    pub(crate) fn has_request(&self, server: &ServerKey, id: &str) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.by_server.iter().any(|(k, sent)| {
+                (k == server || crate::servers::runtime::same_peer_key(k, server))
+                    && (sent.contains(id) || sent.is_empty())
+            })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.by_server.get(server).is_some_and(|sent| sent.contains(id) || sent.is_empty())
+        }
+    }
+
     pub(crate) fn remove(&mut self, server: &ServerKey, id: &str) {
         #[cfg(target_arch = "wasm32")]
         self.by_server.retain(|k, sent| {
@@ -196,8 +212,13 @@ impl PermissionHost for App {
 
     fn schedule_reply_timeout(&mut self, kind: ReplyTimeoutKind, id: String, attempt: Attempt, delay: Duration) {
         self.job_after(delay, move |_| {
-            Box::new(move |s: &mut App, _: &mut rune::Tx| {
+            Box::new(move |s: &mut App, tx: &mut rune::Tx| {
+                let before = s.on_active_peer().then(|| s.dock_face_str().map(str::to_owned));
                 opencode_feature_timeline_extras::permission::reply_timed_out(s, kind, &id, attempt);
+                if let Some(before) = before && s.dock_face_str() != before.as_deref() {
+                    session_view::dock::permission::sync(s);
+                    s.morph(tx);
+                }
             }) as crate::jobs::Apply
         });
     }
@@ -244,8 +265,15 @@ impl App {
     }
 
     pub(crate) fn remove_permission_sent(&mut self, id: &str) {
-        let key = self.checkout.active_untracked().clone();
-        self.kernel.slots.get_mut(&PERMISSION_SENT).remove(&key, id);
+        if self
+            .kernel
+            .slots
+            .try_untracked(&PERMISSION_SENT)
+            .is_some_and(|sent| sent.has_request(self.checkout.active_untracked(), id))
+        {
+            let key = self.checkout.active_untracked().clone();
+            self.kernel.slots.get_mut(&PERMISSION_SENT).remove(&key, id);
+        }
     }
 
     pub(crate) fn forget_server_permission_sent(&mut self, server: &ServerKey) {

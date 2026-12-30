@@ -31,6 +31,7 @@ impl Client {
     endpoint!(" `GET /api/plugin/gui` (`gui`)", plugin_gui, plugin_gui_call, json, PluginGuiOutput, input: PluginGuiInput);
     endpoint!(" `POST /api/plugin/check` (`check`)", plugin_check, plugin_check_call, json, PluginCheckOutput, input: PluginCheckInput);
     endpoint!(" `POST /api/plugin/update` (`update`)", plugin_update, plugin_update_call, empty, (), input: PluginUpdateInput);
+    endpoint!(" `GET /api/experimental/plugin/:pluginID/gui/bundle` (`gui.bundle`)", experimental_plugin_gui_bundle, experimental_plugin_gui_bundle_call, binary, bytes::Bytes, input: ExperimentalPluginGuiBundleInput);
     endpoint!(" `GET /api/session` (`list`)", session_list, session_list_call, json, SessionListOutput, input: SessionListInput);
     endpoint!(" `POST /api/session` (`create`)", session_create, session_create_call, data, SessionCreateOutput, input: SessionCreateInput);
     endpoint!(" `GET /api/session/active` (`active`)", session_active, session_active_call, data, SessionActiveOutput);
@@ -77,6 +78,9 @@ impl Client {
     );
     endpoint!(" `GET /api/experimental/session/search` (`search`)", experimental_session_search, experimental_session_search_call, json, ExperimentalSessionSearchOutput, input: ExperimentalSessionSearchInput);
     endpoint!(" `GET /api/experimental/session/search/sessions` (`searchSessions`)", experimental_session_search_sessions, experimental_session_search_sessions_call, json, ExperimentalSessionSearchSessionsOutput, input: ExperimentalSessionSearchSessionsInput);
+    endpoint!(" `POST /api/experimental/session/:sessionID/side` (`side.create`)", experimental_session_side_create, experimental_session_side_create_call, data, ExperimentalSessionSideCreateOutput, input: ExperimentalSessionSideCreateInput);
+    endpoint!(" `GET /api/experimental/session/:sessionID/side` (`side.list`)", experimental_session_side_list, experimental_session_side_list_call, data, ExperimentalSessionSideListOutput, input: ExperimentalSessionSideListInput);
+    endpoint!(" `GET /api/experimental/session/:sessionID/side/metadata` (`side.metadata`)", experimental_session_side_metadata, experimental_session_side_metadata_call, data, ExperimentalSessionSideMetadataOutput, input: ExperimentalSessionSideMetadataInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/preflight` (`preflight`)", experimental_session_preflight, experimental_session_preflight_call, data, ExperimentalSessionPreflightOutput, input: ExperimentalSessionPreflightInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/thinking` (`thinking`)", experimental_session_thinking, experimental_session_thinking_call, data, ExperimentalSessionThinkingOutput, input: ExperimentalSessionThinkingInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/skill` (`skill`)", experimental_session_skill, experimental_session_skill_call, empty, (), input: ExperimentalSessionSkillInput);
@@ -216,9 +220,6 @@ impl Client {
     endpoint!(" `PATCH /api/experimental/artifacts/:artifactID` (`artifacts.update`)", experimental_artifacts_update, experimental_artifacts_update_call, json, ExperimentalArtifactsUpdateOutput, input: ExperimentalArtifactsUpdateInput);
     endpoint!(" `DELETE /api/experimental/artifacts/:artifactID` (`artifacts.delete`)", experimental_artifacts_delete, experimental_artifacts_delete_call, empty, (), input: ExperimentalArtifactsDeleteInput);
     endpoint!(" `GET /api/experimental/artifacts/:artifactID/view/*` (`artifacts.view`)", experimental_artifacts_view, experimental_artifacts_view_call, binary, bytes::Bytes, input: ExperimentalArtifactsViewInput);
-    endpoint!(" `GET /api/experimental/secret` (`secret.list`)", experimental_secret_list, experimental_secret_list_call, data, ExperimentalSecretListOutput, input: ExperimentalSecretListInput);
-    endpoint!(" `PUT /api/experimental/secret` (`secret.set`)", experimental_secret_set, experimental_secret_set_call, data, ExperimentalSecretSetOutput, input: ExperimentalSecretSetInput);
-    endpoint!(" `DELETE /api/experimental/secret` (`secret.remove`)", experimental_secret_remove, experimental_secret_remove_call, empty, (), input: ExperimentalSecretRemoveInput);
     endpoint!(" `GET /api/experimental/job` (`job.list`)", experimental_job_list, experimental_job_list_call, data, ExperimentalJobListOutput, input: ExperimentalJobListInput);
     endpoint!(" `POST /api/experimental/job/:id/cancel` (`job.cancel`)", experimental_job_cancel, experimental_job_cancel_call, empty, (), input: ExperimentalJobCancelInput);
     endpoint!(
@@ -259,13 +260,6 @@ impl Client {
         experimental_space_reset_call,
         empty,
         ()
-    );
-    endpoint!(
-        " `POST /api/experimental/location/scratch` (`location.scratch`)",
-        experimental_location_scratch,
-        experimental_location_scratch_call,
-        json,
-        ExperimentalLocationScratchOutput
     );
     endpoint!(" `GET /api/shell` (`list`)", shell_list, shell_list_call, json, ShellListOutput, input: ShellListInput);
     endpoint!(" `POST /api/shell` (`create`)", shell_create, shell_create_call, json, ShellCreateOutput, input: ShellCreateInput);

@@ -7,21 +7,29 @@ members = [
     "apps/installer",
     "apps/web",
     "features/annotations",
+    "features/automations",
+    "features/browser",
+    "features/cold-pack",
     "features/composer-input",
     "features/connect",
+    "features/diag",
     "features/dictation",
     "features/egg",
+    "features/export-logs",
     "features/files",
     "features/find",
     "features/history",
     "features/inbox",
     "features/mcp",
+    "features/mcp-apps",
     "features/mentions",
     "features/narrow",
     "features/notifications",
     "features/office",
     "features/open-in",
     "features/panels",
+    "features/plugin-boot",
+    "features/plugin-dormancy",
     "features/projects",
     "features/restore",
     "features/review",
@@ -29,10 +37,13 @@ members = [
     "features/settings",
     "features/subagents",
     "features/switcher",
+    "features/tab-preview",
     "features/terminal-surface",
+    "features/tick-cadence",
     "features/timeline-extras",
     "features/tips",
     "features/updater",
+    "features/windows",
     "features/workspace-tools",
     "crates/authenticode",
     "crates/browser-extensions",
@@ -40,6 +51,7 @@ members = [
     "crates/browser-policy",
     "crates/harness-log",
     "crates/hex-client",
+    "crates/leveldb-ro",
     "crates/net-trust",
     "crates/office-protocol",
     "crates/opencode-code-view",
@@ -113,28 +125,32 @@ license = "MIT"
 # Windows `windows-media`
 # are enabled in `apps/desktop/Cargo.toml`, while browser wasm32 features `web-browser` and
 # `web-video` are enabled in `apps/web/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D
-# rasterization (with `rune-text`'s `web-browser` feature driving Canvas 2D icons via `rune-svg/svg`
-# without enabling `rune-image`'s native CPU `svg` rasterizer).
-rune = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd", default-features = false, features = ["animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
-rune-codecs = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd", default-features = false }
-rune-core = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd", default-features = false }
-rune-dbus = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
-rune-deflate = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd", default-features = false }
-rune-jpeg = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd", default-features = false }
-rune-json = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
-rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
-rune-text = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd", default-features = false, features = ["text-full"] }
-rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
-procwatch = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
-rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
-rune-mac = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
-rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd", features = ["ui"] }
-rune-register = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
-rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd" }
-rune-update = { git = "https://github.com/anomalyco/rune", rev = "1a39fbcf4538616f6f8981245b47b65c7a91c5bd", default-features = false }
+# rasterization (with `rune-text-raster`'s `web-color-icons` feature driving Canvas 2D color SVG
+# icons via `rune-svg/svg` after anomalyco/rune#9879, without enabling `rune-image`'s native CPU `svg` rasterizer).
+rune = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344", default-features = false, features = ["animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
+rune-codecs = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344", default-features = false }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344", default-features = false }
+rune-dbus = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+rune-deflate = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344", default-features = false }
+rune-jpeg = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344", default-features = false }
+rune-json = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+rune-svg = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344", features = ["svg"] }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344", default-features = false, features = ["text-full"] }
+rune-text-raster = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344", default-features = false }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344", features = ["ui"] }
+rune-register = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+rune-sha = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+rune-toml = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344", default-features = false }
 base64 = "0.23"
 polling = "3.11"
 rustc-hash = "2"
@@ -182,6 +198,12 @@ debug = false
 opt-level = 2
 codegen-units = 32
 
+# `psychoscript` already builds at `-O2` via `package."*"`, but Cargo keeps `debug-assertions`
+# on in `dev`, inflating `COMPILE_STACK_PER_LEVEL` 16x (16 KiB vs 1 KiB) so `wasm32` dev builds
+# (which cannot spawn a larger-stack thread) reject ordinary plugins as nested too deeply.
+[profile.dev.package.psychoscript]
+debug-assertions = false
+
 # `rune` itself is now a thin (~6.3 s) re-export facade after the workspace split and inherits
 # opt-level = 2 from `package."*"` in both `dev` and `dev-fast`.
 [profile.dev.package.project-icon]
@@ -226,8 +248,6 @@ opt-level = 0
 opt-level = 0
 [profile.dev.package.thiserror-impl]
 opt-level = 0
-[profile.dev.package.bytemuck_derive]
-opt-level = 0
 [profile.dev.package.phf_macros]
 opt-level = 0
 [profile.dev.package.phf_generator]
@@ -270,6 +290,18 @@ opt-level = 0
 opt-level = 0
 [profile.dev.package.pkg-config]
 opt-level = 0
+[profile.dev.package.autocfg]
+opt-level = 0
+[profile.dev.package.find-msvc-tools]
+opt-level = 0
+[profile.dev.package.rustversion]
+opt-level = 0
+[profile.dev.package.shlex]
+opt-level = 0
+[profile.dev.package.vcpkg]
+opt-level = 0
+[profile.dev.package.version_check]
+opt-level = 0
 
 # Cold and non-streaming target crates in dev (no per-frame layout/paint/scroll inner loops or JS
 # runtime execution; `psychoscript`, runtime `oxc_*`, and `rune-mermaid` — which can run during
@@ -281,15 +313,72 @@ opt-level = 0
 opt-level = 0
 [profile.dev.package.rune-wgsl]
 opt-level = 0
-[profile.dev.package.toml_edit]
-opt-level = 0
-[profile.dev.package.toml_parser]
-opt-level = 0
-[profile.dev.package.toml_datetime]
-opt-level = 0
-[profile.dev.package.serde_spanned]
-opt-level = 0
 [profile.dev.package.rune-update]
+opt-level = 0
+
+# Event-only, OS-glue, accessibility, media-wrapper, and WGSL-GPU `rune-*` crates (no UI-frame
+# layout or paint inner loops; -O0 avoids rustc 1.99.1's AArch64 -O1 bug). `rune-media-av` delegates
+# decoding to OS backends or `rune-audio` (its CPU pixel loops only run on Linux non-dmabuf fallback
+# frames, video thumbnails/stills, and Windows YUY2 camera capture), `rune-media-surface` wraps native surface planes while
+# GPU upload stays in `rune-gpu`/`rune-render-core`, `rune-preview` serves `rune-devtools`, and
+# `rune-runtime-a11y` builds the tree only on assistive-client queries. Hot `rune-host`,
+# `rune-gpu`, `rune-objc`, `rune-render-*`, `rune-present`, `rune-audio`, `rune-highlights`,
+# `rune-perf-monitor`, `rune-knobs`, and `rune-i18n` stay at -O2/-O3.
+[profile.dev.package.rune-media-av]
+opt-level = 0
+[profile.dev.package.rune-window]
+opt-level = 0
+[profile.dev.package.rune-runtime-a11y]
+opt-level = 0
+[profile.dev.package.rune-a11y]
+opt-level = 0
+[profile.dev.package.rune-media-surface]
+opt-level = 0
+[profile.dev.package.rune-transfer]
+opt-level = 0
+[profile.dev.package.rune-notify]
+opt-level = 0
+[profile.dev.package.rune-wayland]
+opt-level = 0
+[profile.dev.package.rune-preview]
+opt-level = 0
+[profile.dev.package.rune-x11]
+opt-level = 0
+[profile.dev.package.rune-win32]
+opt-level = 0
+[profile.dev.package.rune-dbus]
+opt-level = 0
+[profile.dev.package.rune-xkb]
+opt-level = 0
+[profile.dev.package.rune-win-com]
+opt-level = 0
+[profile.dev.package.rune-fs-watch]
+opt-level = 0
+[profile.dev.package.rune-mac]
+opt-level = 0
+[profile.dev.package.rune-wgsl-gpu]
+opt-level = 0
+
+# Cold `crates.io` root-cert/OS-trust, Windows API binding, and filesystem-watcher crates (TLS
+# crypto, HTTP, DB, JSON, and compression crates `rustls`, `ring`, `ureq`, `rusqlite`,
+# `serde_json`, and `zstd*` stay at -O2).
+[profile.dev.package.webpki-roots]
+opt-level = 0
+[profile.dev.package.rustls-native-certs]
+opt-level = 0
+[profile.dev.package.security-framework]
+opt-level = 0
+[profile.dev.package.schannel]
+opt-level = 0
+[profile.dev.package.windows]
+opt-level = 0
+[profile.dev.package.notify]
+opt-level = 0
+[profile.dev.package.notify-types]
+opt-level = 0
+[profile.dev.package.objc2-core-foundation]
+opt-level = 0
+[profile.dev.package.objc2-core-services]
 opt-level = 0
 
 # Sandboxed background-worker LaTeX math interpreter (`rune-kit-core/math`, 7 exclusive crates):

@@ -1,6 +1,6 @@
 export * as SessionStep from "./step.js"
 
-import { AI, AIError, type LLMRequest, type ToolCall } from "@opencode/ai/effect"
+import { AI, AIError, type TextRequest, type ToolCallEvent } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
@@ -23,7 +23,8 @@ import { ToolOutputError } from "../../tool-output-error.js"
 import { SessionPendingInteraction } from "./pending-interaction.js"
 
 export type Outcome = Data.TaggedEnum<{
-  Completed: { readonly needsContinuation: boolean; readonly cache?: { started: number; ttl?: string } }
+  Completed: { readonly needsContinuation: boolean }
+  Reloaded: {}
   Retry: {
     readonly error: SessionError.Error
     readonly decision: SessionRunnerRetry.Decision
@@ -34,6 +35,7 @@ export type Outcome = Data.TaggedEnum<{
   TrimMedia: {}
   RequireSignature: {}
   OutputLimit: { readonly needsContinuation: boolean }
+  EmptyResponse: {}
 }>
 export const Outcome = Data.taggedEnum<Outcome>()
 
@@ -65,12 +67,16 @@ interface Input {
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
   /** Tightens learned media bounds after a media-limit or payload-too-large rejection before durable output. */
-  readonly recoverMedia?: (failure: AIError, request: LLMRequest) => Effect.Effect<boolean>
+  readonly recoverMedia?: (failure: AIError, request: TextRequest) => Effect.Effect<boolean>
   /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
   readonly recoverSignature: Effect.Effect<boolean>
 }
 
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
+const TOOLS_SHUTDOWN = {
+  type: "tool.interrupted",
+  message: "Tool execution interrupted because the location shut down",
+} as const
 const STEP_INTERRUPTED = { type: "aborted", message: "Step interrupted" } as const
 const RESULT_MISSING = { type: "tool.result-missing", message: "Provider did not return a tool result" } as const
 
@@ -109,7 +115,7 @@ export const make = Effect.gen(function* () {
     })
     let endsTurn = false
     const toolRuns: Array<{
-      readonly call: ToolCall
+      readonly call: ToolCallEvent
       readonly fiber: Fiber.Fiber<void, SessionModelRequest.InteractionError>
       readonly cancel: Cancel
     }> = []
@@ -128,7 +134,7 @@ export const make = Effect.gen(function* () {
     // A daemon ticket, or with full_codemode a planned Code Mode handoff that issued no ticket: either leaves the
     // interrupted step as a crash would for the next server to settle.
     const handingOff = () => input.handoffPrepared?.() === true
-    const executeTool = (call: ToolCall, cancel: Cancel) => {
+    const executeTool = (call: ToolCallEvent, cancel: Cancel) => {
       if (input.lastStep && call.name !== input.endsTurnTool)
         return new Tool.Error({ message: "Tools are disabled on the last step." })
       return input.prepared.executeTool({
@@ -167,26 +173,13 @@ export const make = Effect.gen(function* () {
                   if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
                   return publisher.toolExecution(event.id, event.name, outcome)
                 }),
-                // A failed tool's message reaches the model like its output does, so it gets the same limits.
                 // Fork: a tool that reports bounding its text keeps it, as its output would.
                 Effect.catchTag("Tool.Error", (error) =>
-                  toolOutput
-                    .truncate({ content: [{ type: "text", text: error.message }], metadata: error.metadata })
-                    .pipe(
-                      Effect.flatMap((bounded) =>
-                        publisher.failTool(
-                          event.id,
-                          {
-                            ...toSessionError(error),
-                            message: bounded.content
-                              .flatMap((item) => (item.type === "text" ? [item.text] : []))
-                              .join("\n"),
-                          },
-                          error.metadata,
-                        ),
-                      ),
-                      Effect.asVoid,
-                    ),
+                  Effect.gen(function* () {
+                    const failure = toSessionError(error)
+                    const message = yield* ToolOutput.truncateText(toolOutput, failure.message, error.metadata)
+                    yield* publisher.failTool(event.id, { ...failure, message }, error.metadata)
+                  }),
                 ),
               ),
             ).pipe(Effect.forkScoped),
@@ -367,19 +360,31 @@ export const make = Effect.gen(function* () {
         }
         if (llmError) yield* publisher.failAssistant(llmError)
 
+        // A reload cancels pending interactions (and their running siblings) without ending the turn;
+        // record them as tool.interrupted so providers can distinguish them from user stops.
+        const stopped = Exit.hasInterrupts(joined) || input.interruption?.() !== undefined
+        const locationShutdown =
+          Exit.isSuccess(stream) &&
+          !recorded.providerFailed &&
+          !stopped &&
+          input.isLocationClosed() &&
+          tools.interactions.length > 0 &&
+          !tools.interactions.some((interaction) => interaction.user)
         for (const interaction of tools.interactions)
           yield* publisher.failTool(interaction.call.id, {
-            type: "aborted",
+            type: locationShutdown ? "tool.interrupted" : "aborted",
             message: interaction.message,
           })
         const interrupted = tools.interactions.length > 0 || streamInterrupted || tools.interrupted
-        const toolFailure = interrupted
-          ? TOOLS_INTERRUPTED
-          : tools.failure !== undefined
-            ? toSessionError(Cause.squash(tools.failure))
-            : recorded.providerFailed
-              ? TOOLS_INTERRUPTED
-              : undefined
+        const toolFailure = locationShutdown
+          ? TOOLS_SHUTDOWN
+          : interrupted
+            ? TOOLS_INTERRUPTED
+            : tools.failure !== undefined
+              ? toSessionError(Cause.squash(tools.failure))
+              : recorded.providerFailed
+                ? TOOLS_INTERRUPTED
+                : undefined
         // A defect's message reaches the model as well, so it is bounded like a tool error.
         if (toolFailure) yield* publisher.failUnsettledTools(yield* ToolOutputError.bound(toolOutput, toolFailure))
         if (interrupted) yield* publisher.failAssistant(STEP_INTERRUPTED)
@@ -431,7 +436,8 @@ export const make = Effect.gen(function* () {
             return yield* Effect.interrupt
           }
           // Only a closed Location hands off to a new one. Otherwise keep the claim for restart.
-          if (input.isLocationClosed()) return Outcome.Completed({ needsContinuation: true })
+          if (locationShutdown) return Outcome.Reloaded()
+          if (input.isLocationClosed() && !stopped) return Outcome.Completed({ needsContinuation: true })
           return yield* Effect.interrupt
         }
         if (tools.interrupted && tools.failure) return yield* Effect.failCause(tools.failure)
@@ -439,10 +445,10 @@ export const make = Effect.gen(function* () {
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
         const needsContinuation = !endsTurn && !input.lastStep && record.needsContinuation
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
-        return Outcome.Completed({
-          needsContinuation,
-          cache: { started, ttl: SessionUsage.cacheTTL(record.finish?.usage, metadataKey) },
-        })
+        // A tool-calls finish that carried no tool calls is as empty as a bare stop.
+        if ((record.finish?.finish === "stop" || record.finish?.finish === "tool-calls") && !record.hasVisibleOutput)
+          return Outcome.EmptyResponse()
+        return Outcome.Completed({ needsContinuation })
       }),
     )
   }, Effect.scoped)
@@ -459,7 +465,7 @@ function classifyInteraction(error: SessionModelRequest.InteractionError, closed
 }
 
 // Thinking the route streamed with an empty signature goes back the same way unless config requires signatures.
-const sendsEmptySignature = (request: LLMRequest, key: string) =>
+const sendsEmptySignature = (request: TextRequest, key: string) =>
   request.model.compatibility?.requireSignature === undefined &&
   request.messages.some(
     (message) =>
@@ -478,7 +484,7 @@ const isInterruptedStream = (failure: AIError) => {
 /** Tool.Error settles in each fiber; only interaction errors remain in the typed error channel. */
 const classifyToolExits = (
   exits: ReadonlyArray<Exit.Exit<void, SessionModelRequest.InteractionError>>,
-  runs: ReadonlyArray<{ readonly call: ToolCall }>,
+  runs: ReadonlyArray<{ readonly call: ToolCallEvent }>,
   // The step was interrupted while it waited for its tools.
   interruptedWhileWaiting: boolean,
   closed: boolean,

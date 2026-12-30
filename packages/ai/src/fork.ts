@@ -3,7 +3,7 @@
 // instead of from upstream's own entry points.
 
 import { internal, isCustom } from "./api-internal.js"
-import type { LanguageModel } from "./schema/index.js"
+import type { Model as AIModel } from "./model.js"
 
 export { AnthropicMessages } from "./protocols/anthropic-messages.js"
 export { BedrockConverse } from "./protocols/bedrock-converse.js"
@@ -16,7 +16,7 @@ export { mergeJsonRecords, mergeNativeOptions, mergeTransport } from "./schema/i
 export { foldTools, planToolUpdates, toolUpdateKinds, toolsUpdate } from "./tool-updates.js"
 
 /** The wire protocol MODEL's API speaks, such as "anthropic-messages", or undefined for an API that runs itself. */
-export const protocolOf = (model: LanguageModel) => {
+export const protocolOf = (model: AIModel) => {
   const api = internal(model.api)
   return isCustom(api) ? undefined : api.protocol.id
 }

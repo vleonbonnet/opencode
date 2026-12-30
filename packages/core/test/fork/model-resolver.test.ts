@@ -65,8 +65,8 @@ describe("ModelResolver", () => {
             ...(compatibility ? { compatibility } : {}),
           }),
         ).pipe(Effect.map((resolved) => resolved.capabilities?.tools?.updates))
-      expect(yield* updates({ supportsToolUpdates: true })).toEqual(["add", "remove", "replace"])
-      expect(yield* updates({ supportsToolUpdates: false })).toEqual([])
+      expect(yield* updates({ supportsToolUpdates: ["add", "remove", "replace"] })).toEqual(["add", "remove", "replace"])
+      expect(yield* updates({ supportsToolUpdates: [] })).toEqual([])
       expect(yield* updates()).toBeUndefined()
     }),
   )

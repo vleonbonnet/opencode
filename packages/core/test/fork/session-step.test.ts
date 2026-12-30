@@ -3,7 +3,7 @@ import fs from "fs/promises"
 import path from "path"
 import { ai, StreamEvent } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestLLM } from "@opencode/ai/testing"
+import { TestLLM } from "../../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -162,9 +162,7 @@ it.effect("leaves a question its Location's close cancelled pending, and ends th
       name: QuestionTool.name,
       locationClosed: true,
     })
-    expect(exit).toEqual(
-      Exit.succeed(SessionStep.Outcome.Completed({ needsContinuation: true, cache: { started: 0, ttl: undefined } })),
-    )
+    expect(exit).toEqual(Exit.succeed(SessionStep.Outcome.Completed({ needsContinuation: true })))
     expect(data).toMatchObject({ finish: "tool-calls" })
     expect(data).not.toHaveProperty("error")
     expect(tool).toMatchObject({ type: "tool", id: "call-test", state: { status: "running" } })

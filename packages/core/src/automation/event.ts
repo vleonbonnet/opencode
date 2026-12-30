@@ -15,7 +15,7 @@ export const input = (message: Message) => ({
   ...(message.truncated && { truncated: true as const }),
 })
 
-/** Fails unless the server is connected and offers this event type for push with these arguments. */
+/** Fails unless the server is connected and offers this event type for push or poll with these arguments. */
 export const check = Effect.fnUntraced(function* (trigger: Automation.Event) {
   const mcp = yield* Mcp.Service
   const events = yield* mcp.events(trigger.server)

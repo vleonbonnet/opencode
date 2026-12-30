@@ -19,7 +19,7 @@ export * as CacheTools from "./tools.js"
 // tools of their last request, or the tool set their thinking is bound to. The definitions behind those hashes are the
 // current tools and the archive of the definitions sent before (`tool-definition:<hash>` in KV).
 
-import { ai, Message, ToolDefinition, type LanguageModel, type LLMRequest } from "@opencode/ai/effect"
+import { ai, Message, ToolDefinition, type Model as AIModel, type TextRequest } from "@opencode/ai/effect"
 import { compileHttpRequest, foldTools, planToolUpdates, toolUpdateKinds, toolsUpdate } from "@opencode/ai/fork"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { Clock, Effect, Option, Schema } from "effect"
@@ -70,7 +70,7 @@ export interface Stored {
 
 export interface Planned {
   /** The request to send: the declared leading tools, with every change in place. */
-  readonly request: LLMRequest
+  readonly request: TextRequest
   /** What it carries. */
   readonly declarations: Declarations
 }
@@ -84,7 +84,7 @@ export interface Planned {
  */
 export const plan = (input: {
   readonly declared: Declarations | undefined
-  readonly request: LLMRequest
+  readonly request: TextRequest
   readonly reply: string | undefined
   readonly time: number
 }): Planned => {
@@ -95,7 +95,8 @@ export const plan = (input: {
   const declared = input.declared
   if (!declared || declared.base !== base || snapshot.length !== request.tools.length) return fresh
   if (toolUpdateKinds(request).length === 0) return fresh
-  if (request.messages.some((message) => toolsUpdate(message) !== undefined)) return fresh
+  // Tools the history itself adds, as a side thread's does, stay where they are, beside the declared ones.
+  const given = request.messages.filter((message) => toolsUpdate(message) !== undefined).length
 
   const positions = declared.changes.map((change) =>
     request.messages.findIndex((message) => message.role === "assistant" && message.id === change.before),
@@ -139,8 +140,8 @@ export const plan = (input: {
   const planned = { ...request, tools: declared.leading, messages }
   // The protocol folds a change it cannot send in place into the leading tools; then the current tools go instead.
   const sent = planToolUpdates(planned)
-  if (sent.tools !== planned.tools || sent.messages.filter((message) => toolsUpdate(message)).length !== markers.length)
-    return fresh
+  const placed = sent.messages.filter((message) => toolsUpdate(message) !== undefined).length
+  if (sent.tools !== planned.tools || placed !== markers.length + given) return fresh
   return {
     request: planned,
     declarations: {
@@ -159,17 +160,17 @@ const identity = (tool: ToolDefinition) =>
   JSON.stringify([tool.name, tool.description, tool.inputSchema, tool.outputSchema, tool.freeform, tool.native])
 
 /** The first message of a request's history: its first one that came from a stored message. */
-const baseOf = (messages: LLMRequest["messages"]) =>
+const baseOf = (messages: TextRequest["messages"]) =>
   messages.find((message) => message.role !== "system" && message.id !== undefined)?.id
 
 /** Where the reply starts: after the history, before an assistant message the request only prefills. */
-const replyIndex = (messages: LLMRequest["messages"]) => {
+const replyIndex = (messages: TextRequest["messages"]) => {
   const last = messages.findLastIndex((message) => message.role !== "assistant" || message.id !== undefined)
   return last + 1
 }
 
 /** Whether a change can go at AT: after a user message or tool result, as a mid-conversation system message must. */
-const answersUser = (messages: LLMRequest["messages"], at: number) => {
+const answersUser = (messages: TextRequest["messages"], at: number) => {
   const role = messages.slice(0, at).findLast((message) => message.role !== "system")?.role
   return role === "user" || role === "tool"
 }
@@ -181,11 +182,11 @@ const toolsMessage = (change: Change) => Message.make(Message.tools({ add: chang
  * last request by hash, or else the tool set its thinking is bound to. Each candidate definition, current or archived,
  * is lowered as REQUEST's route sends it and hashed as the ledger does. Undefined when the hashes find no definitions.
  */
-export const rescue = Effect.fn("CacheTools.rescue")(function* (
+export const rescue: (
   stored: Stored,
-  request: LLMRequest,
+  request: TextRequest,
   archive: ReadonlyMap<string, ToolDefinition>,
-) {
+) => Effect.Effect<Declarations | undefined> = Effect.fn("CacheTools.rescue")(function* (stored, request, archive) {
   const snapshot = request.tools.filter((tool): tool is ToolDefinition => tool.type === "tool")
   const candidates = yield* Effect.forEach([...snapshot, ...archive.values()], (definition) =>
     lower(request.model, definition).pipe(Effect.map((wire) => (wire === undefined ? [] : [{ definition, wire }]))),
@@ -235,7 +236,7 @@ const rebuilt = (stored: Stored, snapshot: ReadonlyArray<ToolDefinition>, candid
 }
 
 /** DEFINITION as MODEL's route puts it in a request's `tools`; undefined when the route does not compile it. */
-const lower = (model: LanguageModel, definition: ToolDefinition) =>
+const lower = (model: AIModel, definition: ToolDefinition) =>
   compileHttpRequest(ai.request({ model, tools: [definition], messages: [Message.user(".")] }), {
     authenticate: false,
   }).pipe(
@@ -248,14 +249,14 @@ const lower = (model: LanguageModel, definition: ToolDefinition) =>
   )
 
 /** The ledger's hash of DEFINITION as MODEL's route sends it: the key of its archive entry. */
-export const keyOf = (model: LanguageModel, definition: ToolDefinition) =>
+export const keyOf = (model: AIModel, definition: ToolDefinition) =>
   lower(model, definition).pipe(Effect.map((wire) => (wire === undefined ? undefined : CacheModel.toolKey(wire))))
 
 /**
  * The Session request REQUEST with the tools the Session declared: the request to send, and for a primary request
  * about to be sent (REPLY is its assistant message), what it carries is recorded first.
  */
-export const apply = Effect.fn("CacheTools.apply")(function* (
+export const apply: (
   input: {
     readonly cache: SessionCache.Interface | undefined
     readonly kind: SessionRequestKind
@@ -263,8 +264,8 @@ export const apply = Effect.fn("CacheTools.apply")(function* (
     readonly reply?: string
     readonly dryRun?: boolean
   },
-  request: LLMRequest,
-) {
+  request: TextRequest,
+) => Effect.Effect<TextRequest> = Effect.fn("CacheTools.apply")(function* (input, request) {
   const cache = input.cache
   if (!cache || input.kind === "title" || request.tools.length === 0) return request
   const stored = yield* cache.declarations(input.sessionID)

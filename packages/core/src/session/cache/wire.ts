@@ -10,7 +10,7 @@ export * as CacheWire from "./wire.js"
 // pool the call's context provides, so the tap wraps that pool. In dry-run mode the request is captured and the
 // exchange fails before any network I/O: the HTTP handler and the WebSocket executor are never called.
 
-import { AIError, WebSocket, type HttpHandler, type LLMRequest, type StreamOptions } from "@opencode/ai/effect"
+import { AIError, WebSocket, type HttpHandler, type TextRequest, type StreamOptions } from "@opencode/ai/effect"
 import {
   compileHttpRequest,
   WebSocketPool,
@@ -110,7 +110,7 @@ export const fromHttp = (request: HttpClientRequest.HttpClientRequest) =>
  * The HTTP-equivalent form of a request a WebSocket carries, without its authentication. Undefined when the request
  * does not compile.
  */
-export const fromRequest = (request: LLMRequest) =>
+export const fromRequest = (request: TextRequest) =>
   Effect.gen(function* () {
     const time = yield* Clock.currentTimeMillis
     const compiled = yield* compileHttpRequest(request, { authenticate: false }).pipe(Effect.option)
@@ -151,7 +151,7 @@ const quietly = (effect: Effect.Effect<void>) =>
 
 /** A tap for one prepared request. */
 export const make = (input: {
-  readonly request: LLMRequest
+  readonly request: TextRequest
   readonly mode: Mode
   /** Stamped on every capture: the credential identity of the model the request was built for. */
   readonly credential?: string

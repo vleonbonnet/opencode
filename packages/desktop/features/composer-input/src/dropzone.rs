@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
-use rune::{Anim, Color, Curve, Easing, El, Spring, SpringPair, TextStyle, Transition, Tx, col, el, icon, text};
+use rune::{Anim, Color, Curve, Easing, El, Spring, SpringPair, TextStyle, Transition, Tx, WakeKey, col, el, icon, text};
 use rune_theme_opencode::icons as ic;
 use session_view::palette::{Elevate as _, Pal};
 
@@ -91,6 +91,8 @@ pub trait DropzoneHost: opencode_kernel::AppEnv {
 
 /// `duration-200`.
 const EXIT: f64 = 0.2;
+/// Unique even ASCII `WakeKey` (`b"dropzn_v"`, LSB `0`) for the dropzone overlay's exit timer.
+const DROPZONE_WAKE_KEY: WakeKey = WakeKey::new(0x6472_6f70_7a6e_5f76);
 
 pub fn step(state: &mut Dropzone, event: Event) -> Option<Effect> {
     let leave = |now: f64, input| {
@@ -109,32 +111,50 @@ pub fn step(state: &mut Dropzone, event: Event) -> Option<Effect> {
     Some(effect)
 }
 
-fn apply(effect: Option<Effect>, tx: &mut Tx) -> bool {
+/// Applies a [`step`] effect to `tx`, keying the exit wake under `DROPZONE_WAKE_KEY` and
+/// cancelling it whenever a transition leaves [`Dropzone::Leaving`].
+pub fn apply_effect(was_leaving: bool, effect: Option<Effect>, tx: &mut Tx) -> bool {
     match effect {
-        Some(Effect::Fade) => tx.animated(),
+        Some(Effect::Fade) => {
+            if was_leaving {
+                tx.cancel_wake(DROPZONE_WAKE_KEY);
+            }
+            tx.animated();
+        }
         Some(Effect::FadeUntil(due)) => {
             tx.animated();
-            tx.wake_at(due);
+            if due.is_finite() {
+                tx.wake_at_key(DROPZONE_WAKE_KEY, due);
+            } else if was_leaving {
+                tx.cancel_wake(DROPZONE_WAKE_KEY);
+            }
         }
-        Some(Effect::Instant) => tx.instant(),
+        Some(Effect::Instant) => {
+            if was_leaving {
+                tx.cancel_wake(DROPZONE_WAKE_KEY);
+            }
+            tx.instant();
+        }
         None => return false,
     }
     true
 }
 
 pub fn hover(host: &mut dyn DropzoneHost, over: bool, tx: &mut Tx) {
+    let was_leaving = matches!(host.dropzone(), Dropzone::Leaving { .. });
     let event = if over {
         Event::Enter
     } else {
         Event::Leave { now: tx.clock(), input: host.attachment_input() }
     };
-    apply(step(host.dropzone_mut(), event), tx);
+    apply_effect(was_leaving, step(host.dropzone_mut(), event), tx);
 }
 
 /// The drop's hover ends in the same commit, which lands the chips at once; the overlay keeps
 /// showing through it and fades from [`poll`].
 pub fn drop(host: &mut dyn DropzoneHost, paths: &[PathBuf], tx: &mut Tx) {
-    apply(step(host.dropzone_mut(), Event::Dropped), tx);
+    let was_leaving = matches!(host.dropzone(), Dropzone::Leaving { .. });
+    apply_effect(was_leaving, step(host.dropzone_mut(), Event::Dropped), tx);
     if !paths.is_empty() {
         tx.follow_edge();
     }
@@ -150,11 +170,12 @@ pub fn poll(host: &mut dyn DropzoneHost, tx: &mut Tx) -> bool {
         return false;
     }
     let now = tx.clock();
+    let was_leaving = matches!(zone, Dropzone::Leaving { .. });
     let event = match zone {
         Dropzone::Landed => Event::Settled { now, input: host.attachment_input() },
         _ => Event::Tick { now },
     };
-    apply(step(host.dropzone_mut(), event), tx)
+    apply_effect(was_leaving, step(host.dropzone_mut(), event), tx)
 }
 
 /// The overlay's words for what the model reads (`dropzone.tsx:15-23`).
@@ -169,11 +190,12 @@ pub fn label(input: AttachmentInput) -> &'static str {
 
 pub fn overlay(host: &dyn DropzoneHost, p: &Pal, size: (f32, f32)) -> El {
     let zone = host.dropzone();
-    let input = match zone {
-        Dropzone::Leaving { input, .. } => input,
-        _ => host.attachment_input(),
+    let text = match zone {
+        Dropzone::Idle => "",
+        Dropzone::Leaving { input, .. } => label(input),
+        Dropzone::Over | Dropzone::Landed => label(host.attachment_input()),
     };
-    layer(p, size, zone, label(input), host.reduced_motion())
+    layer(p, size, zone, text, host.reduced_motion())
 }
 
 /// The overlay's layer over a `w`x`h` page: always there, inert, and empty while hidden; its
@@ -195,15 +217,19 @@ pub fn layer(p: &Pal, (w, h): (f32, f32), zone: Dropzone, label: &str, reduced: 
     }
     // Held until the layer has faded (its opacity does the fading).
     let hold = Transition::identity().springs(SpringPair::new(Spring::new(0.3, 0.0), Spring::new(0.3, 0.0)));
+    let glass = opencode_ui::glass::is_active();
     let (wash, stripe, card) = if p.dark { (0.06, 0.14, p.layer1) } else { (0.04, 0.07, p.bg_base) };
     let badge = el()
         .size(40.0, 40.0)
         .radius(20.0)
-        .fill(card)
-        // `shadow-[var(--v2-elevation-floating)]` (`dropzone.tsx:66`).
-        .elevate(p.floating)
         .center()
-        .child(icon(&ic::ARROW_UP, 20.0).color(p.icon_muted));
+        .child(icon(&ic::ARROW_UP, 20.0).color(if glass { p.icon } else { p.icon_muted }));
+    let badge = if glass {
+        opencode_ui::glass::apply(badge, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        // `shadow-[var(--v2-elevation-floating)]` (`dropzone.tsx:66`).
+        badge.fill(card).elevate(p.floating)
+    };
     let words = col()
         .key("drop-content")
         .gap(20.0)
@@ -214,6 +240,11 @@ pub fn layer(p: &Pal, (w, h): (f32, f32), zone: Dropzone, label: &str, reduced: 
         .opacity_motion(curve())
         .child(badge)
         .child(text(label.to_owned()).font(LABEL).color(p.text));
+    let scrim_tint = if glass {
+        p.bg_base.alpha(if opencode_ui::style::settled_software() { 0.88 } else { 0.68 })
+    } else {
+        p.bg_base.alpha(0.25)
+    };
     let content = el()
         .key("drop-overlay")
         .absolute(0.0, 0.0)
@@ -221,10 +252,10 @@ pub fn layer(p: &Pal, (w, h): (f32, f32), zone: Dropzone, label: &str, reduced: 
         .h_full()
         .fill(p.text.alpha(wash))
         .transition(hold)
-        .child(el().absolute(0.0, 0.0).w_full().h_full().fill(p.bg_base.alpha(0.25)).shape(stripes(w, h, p.text.alpha(stripe * 0.6))))
+        .child(el().absolute(0.0, 0.0).w_full().h_full().fill(scrim_tint).shape(stripes(w, h, p.text.alpha(stripe * 0.6))))
         .center()
         .child(words);
-    if session_view::style::settled_software() {
+    if session_view::style::settled_software() || opencode_ui::glass::current().fallback_solid {
         return layer.child(content);
     }
     // Desktop's mask: 0→1 over the outer 25% across and 28% down, the two multiplied.
@@ -235,7 +266,7 @@ pub fn layer(p: &Pal, (w, h): (f32, f32), zone: Dropzone, label: &str, reduced: 
         .h_full()
         .clip_fade(0.25 * w, 0.28 * h, 0.25 * w, 0.28 * h)
         .transition(hold)
-        .child(el().w_full().h_full().backdrop_blur(BLUR));
+        .child(el().w_full().h_full().backdrop_blur(if glass { 20.0 } else { BLUR }));
     layer.child(frost).child(content)
 }
 

@@ -26,10 +26,10 @@ use crate::{Launch, PanelLauncherDesc, PanelRegistration, PanelTabDesc, SessionP
 pub use actions::{
     adopt_child_strip, begin_keeping_keyboard, close_side_tab, close_side_tab_for_session, dismiss_side_new_tab, end_keeping_keyboard, finish_show_pane_tab,
     hide_side_tab, keeping_keyboard, move_side_tab, open_side_new_tab, open_side_tab, open_side_tab_for_session,
-    press_side_toggle, promote_preview_tab, reopen_closed_side_tab, routed_unlisted, select_side_tab, show_pane_tab, show_side_tab,
+    press_side_toggle, promote_preview_tab, reopen_closed_side_tab, routed_unlisted, select_side_tab, set_side_region_open, show_pane_tab, show_side_tab,
     sync_empty_side, toggle_bottom_region, toggle_side_region,
 };
-pub(crate) use actions::shut_side_region_left_empty;
+pub(crate) use actions::{promote_empty_split_panes, shut_side_region_left_empty};
 pub use resolve::{peek_resolved_side_region, resolve_side_region};
 
 /// `PANE_HEIGHT_MIN` (`side-region.tsx`): each pane of a split side region keeps this much.
@@ -245,6 +245,25 @@ pub struct PanelDrawnRects {
     pub menu: Cell<Option<[f32; 4]>>,
 }
 
+/// Last settled or shown open side-column geometry held across mode switches and closes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OpenSnapshot {
+    pub w: f32,
+    pub expanded: bool,
+    pub bottom_reserve: f32,
+}
+
+/// Explicit state machine tracking the side column's departing geometry while sliding.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum SideTransition {
+    #[default]
+    Closed,
+    Open(OpenSnapshot),
+    SlidingOpen { shown: OpenSnapshot },
+    ModeSwitch { shown: OpenSnapshot, prev_expanded: bool },
+    Closing(OpenSnapshot),
+}
+
 pub struct SideState {
     /// Stable non-zero per-window slot identity used by retained presentation layers.
     pub(crate) window_id: u32,
@@ -267,11 +286,17 @@ pub struct SideState {
     pub drawn_rects: PanelDrawnRects,
     /// Whether a pane opened or closed since the last view commit, so same-frame poll passes keep it flying.
     pub pane_flight: Cell<flight::PaneFlight>,
+    /// Departing side-column snapshot held while sliding across mode switches or closes.
+    pub(crate) transition: Cell<SideTransition>,
     /// A tab dragged between panes.
     pub pane_drag: PaneDrag,
     /// Side/bottom region keyboard focus and composer-shortcut quiet state machine.
     pub focus: SideFocus,
     pub active_pane_focus: SessionPane,
+    /// `(session_id, focus_key)` captured when opening the side region to restore on close.
+    pub(crate) side_return_focus: Option<(String, String)>,
+    /// `(session_id, focus_key)` captured when opening the bottom dock to restore on close.
+    pub(crate) bottom_return_focus: Option<(String, String)>,
     /// A tab is opening for someone other than the user ([`keeping_keyboard`]), carrying the
     /// saved keyboard focus snapshot until completion.
     pub background_open: BackgroundOpen,
@@ -293,6 +318,9 @@ pub struct SideState {
     /// Last idle `side-column` height plus `bottom_reserve`, so bottom-dock drags compute the
     /// exact proportional split height live without registering a raw `layout_with` read.
     pub(crate) col_base_h: Cell<Option<f32>>,
+    /// Available vertical budget (`cx.window_height() - top - col_bottom`) recorded when
+    /// `col_drag_h` was last measured, so horizontal drags reuse it without reading `layout_with`.
+    pub(crate) col_drag_win_h: Cell<Option<f32>>,
     pub(crate) side_handle_anchor_x: Cell<Option<f32>>,
     pub(crate) split_handle_anchor_h: Cell<Option<f32>>,
     pub bottom_drag_w: Cell<Option<f32>>,
@@ -451,15 +479,18 @@ impl Default for SideState {
             laid_w: Cell::new(1280.0),
             drawn_rects: PanelDrawnRects::default(),
             pane_flight: Cell::new(flight::PaneFlight::Idle),
+            transition: Cell::new(SideTransition::Closed),
             pane_drag: Default::default(),
             focus: SideFocus::default(),
             active_pane_focus: SessionPane::Side,
+            side_return_focus: None,
+            bottom_return_focus: None,
             background_open: BackgroundOpen::Idle,
             close_guard: CloseTabGuard::Disarmed,
             closing: Default::default(),
             menu: SideMenu::Closed,
             strips: Rc::default(),
-            width_holds: Default::default(), tabbar_drag_w: Default::default(), body_drag_w: Cell::new(None), split_drag_h: Cell::new(None), col_drag_h: Cell::new(None), col_base_h: Cell::new(None), side_handle_anchor_x: Cell::new(None), split_handle_anchor_h: Cell::new(None), bottom_drag_w: Cell::new(None), bottom_drag_h: Cell::new(None),
+            width_holds: Default::default(), tabbar_drag_w: Default::default(), body_drag_w: Cell::new(None), split_drag_h: Cell::new(None), col_drag_h: Cell::new(None), col_base_h: Cell::new(None), col_drag_win_h: Cell::new(None), side_handle_anchor_x: Cell::new(None), split_handle_anchor_h: Cell::new(None), bottom_drag_w: Cell::new(None), bottom_drag_h: Cell::new(None),
             resolved: Default::default(),
             resolved_gen: Cell::new(0),
             tabs_stamp: Cell::new(None),

@@ -1,5 +1,6 @@
 use super::*;
 use opencode_i18n::t;
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
 use rune_kit::{ButtonVariant, ScrollBar, ScrollBarStyle};
 
 pub(crate) mod fold;
@@ -139,7 +140,7 @@ pub(super) fn shared_stamp(s: &App, p: &Pal) -> u64 {
     (
         super::shell_region_stamp(p),
         crate::speech::listening(s),
-        (crate::start_location::no_project(s), s.settings.start_in, crate::start_location::server_directory(s)),
+        (s.home_folder().is_some(), s.settings.start_in, crate::start_location::server_directory(s)),
         (super::project_servers_stamp(), crate::projects::home::store_version(), s.session_search.version()),
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::HomeMain),
         ["home-projects-scroll", "home-projects-menu-scroll", "home-search-list", "browse-projects-scroll"]
@@ -156,13 +157,16 @@ pub(crate) fn connection_required(s: &App) -> bool {
 }
 
 fn home_heading() -> El {
+    let label = t!("home.title");
     el().key("home-heading")
         .absolute(0.0, 0.0)
-        .w_full()
+        .w(1.0)
         .h(1.0)
+        .clip_soft(0.0)
         .role("heading")
         .level(1)
-        .label_static(t!("home.title"))
+        .label_static(label)
+        .child(text(label).color(rune::Color::TRANSPARENT).nowrap())
 }
 
 pub(super) fn connection(s: &App, p: &Pal) -> El {
@@ -265,9 +269,9 @@ fn gutter_end(panel: f32, grid_max: f32, pad: f32) -> f32 {
 /// `HomeSessionsView`: the sticky search header, then the sessions grouped by day.
 fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Tier, scoped: bool, width: f32, window_h: f32) -> El {
     let show_project = selected.is_none();
-    let can_create = selected.is_some() || !s.used_projects().is_empty() || crate::start_location::no_project(s);
+    let can_create = selected.is_some() || !s.used_projects().is_empty() || s.home_folder().is_some();
     let open = s.kernel.slots.get(&crate::restore::RESTORE).inbox.home_automations;
-    let groups = s.home_groups(selected);
+    let list::Groups { days: groups, more } = s.home_groups(selected);
     let (nav_ids, nav_ids_ver) = row::cached_nav_ids(&groups, open);
     let snap = list::HomeStatusSnap::of(s);
     // Each row: `ps-3 pe-3`, the 16 pt avatar and `gap-1.5` before its labels.
@@ -322,7 +326,8 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     for (n, group) in groups.iter().enumerate() {
         let title = group.title;
         // `sticky h-7 ps-1.5 md:ps-3`, the label `text-muted [font-weight:440]`.
-        let mut head = row().key(format!("h-{title}")).w_full().h(28.0).pl(tier.pick(6.0, 12.0)).center_y()
+        // A list item too: `groups` is a list, which may only hold list items.
+        let mut head = with_prefixed_key("h-", title, |k| row().key(k)).role("listitem").w_full().h(28.0).pl(tier.pick(6.0, 12.0)).center_y()
             .fill(p.bg_base).sticky_top(tier.header_top()).stuck_fade(16.0, 16.0).child(text(title).font(HOME).color(p.muted));
         if n == 0 {
             // Only the first header carries `.home-session-group-header::before` and `::after`
@@ -335,7 +340,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         }
         // `gap-px pt-2 md:pt-4`, `mb-6` but the last. Rows are the list's own children, so one
         // that changes day glides to its new group rather than leaving one and entering another.
-        list = list.child(head).child(el().key(format!("pad-{title}")).w_full().h(tier.pick(8.0, 16.0)));
+        list = list.child(head).child(with_prefixed_key("pad-", title, |k| el().key(k)).w_full().h(tier.pick(8.0, 16.0)));
         for ses in &group.rows {
             note_stop(row::StopRef::Row(ses.id.as_str()));
             list = list.child(row_of(ses, 1.0));
@@ -356,8 +361,11 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
             list = list.child(fold::view(p, title, f, open, folded, tier).role("listitem").mb(1.0));
         }
         if n + 1 < count {
-            list = list.child(el().key(format!("end-{title}")).w_full().h(23.0));
+            list = list.child(with_prefixed_key("end-", title, |k| el().key(k)).w_full().h(23.0));
         }
+    }
+    if more {
+        list = list.child(list::load_more(p));
     }
     if let (Some(first), Some(last)) = (first_stop, last_stop) {
         let (first, last) = (first.into_key(), last.into_key());
@@ -365,7 +373,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     }
     let filtering = s.settings.home_search() && !s.search.text.trim().is_empty();
     let project_loading = selected.is_some() && {
-        let (scope, _) = crate::home_search::HomeSearchHost::home_search_scope(s);
+        let (scope, _) = crate::home_search::home_search_scope(s);
         s.kernel.slots.get(&crate::home_search::HOME_SEARCH).project_sessions.is_loading(&scope)
     };
     let waiting = crate::launch::waiting(s)
@@ -485,10 +493,11 @@ fn unavailable(p: &Pal, title: &str, description: Option<String>, retry: bool) -
 fn placeholder_rows(p: &Pal, tier: Tier, show_project: bool) -> El {
     const WIDTHS: [f32; 6] = [56.0, 38.0, 66.0, 46.0, 30.0, 52.0];
     let mut rows = col().key("home-session-skeleton").w_full().pt(tier.pick(4.0, 12.0)).pr(12.0).child(el().h(28.0)).child(el().h(tier.pick(8.0, 16.0)));
+    let mut key_buf = [0u8; 32];
     for (i, width) in WIDTHS.iter().enumerate() {
         let bar = row().key("bar").grow(1.0).shrink().min_w(0.0).child(el().w_frac(width / 100.0).h(8.0).radius(4.0).fill(p.layer2));
         rows = rows.child(
-            row().key(format!("placeholder-{i}")).w_full().h(if tier == Tier::Narrow && show_project { 48.0 } else { 40.0 })
+            row().key(format_index_key(b"placeholder-", i, &mut key_buf)).w_full().h(if tier == Tier::Narrow && show_project { 48.0 } else { 40.0 })
                 .pl(tier.pick(6.0, 12.0)).pr(tier.pick(12.0, 40.0)).gap(tier.pick(8.0, 6.0)).mb(1.0).center_y()
                 .child(el().size(16.0, 16.0).radius(4.0).fill(p.layer2)).child(bar)
                 .children(show_project.then(|| el().w(64.0).h(8.0).radius(4.0).fill(p.layer1))),
@@ -603,7 +612,6 @@ fn no_server_home(s: &App, p: &Pal) -> El {
                 .radius(4.0)
                 .hover(p.hover)
                 .press(p.pressed)
-                .hover_motion(INSTANT, INSTANT)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.copy(SERVE_CMD);
                     s.mark_copied(copy_key, tx);
@@ -625,7 +633,6 @@ fn no_server_home(s: &App, p: &Pal) -> El {
         .fill(p.bg_base)
         .box_shadow(Pal::ring_out(p.ring))
         .hover(if checking { p.bg_base } else { p.hover })
-        .hover_motion(INSTANT, INSTANT)
         .child(text(if checking { t!("error.page.action.checking") } else { t!("rune.home.noServer.retryShort") }).font(UI_MED).color(if checking { p.faint } else { p.text }));
     if !checking {
         retry = retry.press(p.pressed).on_press(|s: &mut App, tx: &mut Tx| crate::launch::retry(s, tx));

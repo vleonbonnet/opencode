@@ -1,10 +1,17 @@
 //! Apply picker choices and persist the session or draft selection.
 
-use super::PickerHost;
+use super::{PickerHost, ops};
 use crate::{Choice, Effort, Kind, Selection, same_model};
 
+#[inline]
 pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
-    let mut selected = host.selection();
+    apply_ops(host, kind, key)
+}
+
+#[inline(never)]
+fn apply_ops(host: &mut dyn ops::HostOps, kind: Kind, key: &str) -> bool {
+    let mut selected = host.picker_selection();
+    let embedded = host.pickers().target.is_some();
     let session = host.picker_scope();
     let draft = host.picker_draft();
     // An open session's selection owns the effort it shows, whatever is saved or
@@ -25,11 +32,11 @@ pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
             // whole catalog `Model` (name, variants, key).
             m.id().clone_into(&mut selected.model.id);
             m.provider().clone_into(&mut selected.model.provider);
-            pk.prefs.picked(&std_key);
+            if !embedded { pk.prefs.picked(&std_key); }
             let staged = pk.staged.get(key).cloned();
             match staged {
                 Some(staged) => {
-                    pk.prefs.set_variant(&std_key, &staged);
+                    if !embedded { pk.prefs.set_variant(&std_key, &staged); }
                     selected.model.variant = staged;
                     selected.effort = Effort::Chosen;
                 }
@@ -83,7 +90,7 @@ pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
             selected.model.variant = if key == "default" { String::new() } else { key.into() };
             selected.effort = Effort::Chosen;
             let std_key = pk.standard_key(&selected.model.key());
-            pk.prefs.set_variant(&std_key, &selected.model.variant);
+            if !embedded { pk.prefs.set_variant(&std_key, &selected.model.variant); }
         }
         Kind::Speed => {
             let sp = (key != "standard").then_some(key);
@@ -92,7 +99,7 @@ pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
             m.id().clone_into(&mut selected.model.id);
             m.provider().clone_into(&mut selected.model.provider);
             let std_key = pk.standard_key(&target);
-            pk.prefs.set_speed(&std_key, sp);
+            if !embedded { pk.prefs.set_speed(&std_key, sp); }
         }
         Kind::Project => return false,
     }
@@ -100,13 +107,25 @@ pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
     true
 }
 
-pub(super) fn commit(host: &mut impl PickerHost, mut selected: Selection, kind: Kind) {
+#[inline]
+pub(super) fn commit(host: &mut impl PickerHost, selected: Selection, kind: Kind) {
+    commit_ops(host, selected, kind);
+}
+
+#[inline(never)]
+fn commit_ops(host: &mut dyn ops::HostOps, mut selected: Selection, kind: Kind) {
     let session = host.picker_scope();
     let draft = host.picker_draft();
     let pk = host.pickers_mut();
     if selected.effort == Effort::Inherited {
         selected.model.variant = pk.inherited_effort(&selected.agent, &selected.model.key());
         if !draft { selected.effort = Effort::Chosen; }
+    }
+    if let Some(target) = pk.target.as_mut() {
+        target.selection.clone_from(&selected);
+        let scope = target.scope.clone();
+        host.picker_commit_embedded(&scope, selected.model);
+        return;
     }
     if draft && kind != Kind::Agent { pk.remember_draft_pick(&session, &selected); }
     let running = host.picker_running();

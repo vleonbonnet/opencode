@@ -8,7 +8,7 @@ import { Wildcard } from "../util/wildcard.js"
 
 // Path matching is upstream's, in policy.ts; the shell policy bundle builds it from there.
 export { type EvaluateOptions, ignoresCase, pathActions } from "./policy.js"
-import { type EvaluateOptions, ignoresCase, matchesAction } from "./policy.js"
+import { candidates, type EvaluateOptions, matchesAction } from "./policy.js"
 
 export function evaluate(action: string, resource: string, ...rulesets: Permission.Ruleset[]): Permission.Rule {
   return (
@@ -23,28 +23,32 @@ export function evaluate(action: string, resource: string, ...rulesets: Permissi
 // The rule that decides ACTION on RESOURCE, the last one matching; none when no rule matches, and asking is the
 // default.
 export function deciding(action: string, resource: string, rules: Permission.Ruleset, options?: EvaluateOptions) {
-  const ignoreCase = ignoresCase(action, resource, options)
-  return rules.findLast((rule) => matchesAction(rule, action) && Wildcard.match(resource, rule.resource, ignoreCase))
+  return decidingAny(action, [resource], rules, options)?.rule
 }
 
 // The spellings of the resource at INDEX of a request: the resource, then its alternates.
 export function spellings(input: Pick<Permission.Request, "resources" | "alternates">, index: number) {
-  return [input.resources[index], ...(input.alternates?.[index] ?? [])]
+  return [named(input)[index], ...(input.alternates?.[index] ?? [])]
 }
 
+// A request naming no resources is judged by the action's wildcard rules, as in policy.ts.
+const named = (input: Pick<Permission.Request, "resources">) => (input.resources.length ? input.resources : ["*"])
+
 // The rule that decides ACTION on a resource written as SPELLINGS: the latest rule in the merged order that matches
-// any of them, with the spelling it matched; none when no rule matches any, and asking is the default.
+// any of them, with the spelling it matched; none when no rule matches any, and asking is the default. A spelling's
+// aliases, such as the absolute path of a relative file, name the same resource: a rule matching one matches it.
 export function decidingAny(
   action: string,
   spellings: readonly string[],
   rules: Permission.Ruleset,
   options?: EvaluateOptions,
 ) {
+  const names = spellings.flatMap((spelling) => candidates(action, spelling, options))
   for (let index = rules.length - 1; index >= 0; index--) {
     const rule = rules[index]
     if (!matchesAction(rule, action)) continue
-    const spelling = spellings.find((item) => Wildcard.match(item, rule.resource, ignoresCase(action, item, options)))
-    if (spelling !== undefined) return { rule, spelling }
+    const name = names.find((item) => Wildcard.match(item.value, rule.resource, item.ignoreCase))
+    if (name !== undefined) return { rule, spelling: name.value }
   }
 }
 
@@ -69,7 +73,7 @@ export function denial(
   rules: Permission.Ruleset,
   options?: EvaluateOptions,
 ) {
-  for (const [index, resource] of input.resources.entries()) {
+  for (const [index, resource] of named(input).entries()) {
     const decided = decidingResource(input.action, spellings(input, index), rules, options)
     if (decided?.rule.effect === "deny") return { resource, ...decided }
   }
@@ -117,7 +121,7 @@ function matchResource(
 }
 
 export function reasons(input: Input, policies: ReadonlyArray<PermissionPolicy.Policy>, options?: EvaluateOptions) {
-  return input.resources.flatMap((resource, index): Permission.Reason[] => {
+  return named(input).flatMap((resource, index): Permission.Reason[] => {
     const names = spellings(input, index)
     for (const policy of policies) {
       const decided = matchResource(policy, input.action, names, options)
@@ -133,7 +137,7 @@ export function reasons(input: Input, policies: ReadonlyArray<PermissionPolicy.P
 
 export function assess(input: Input, policy: PermissionPolicy.Policy, options?: EvaluateOptions) {
   let effect: Permission.Effect = "allow"
-  for (const index of input.resources.keys()) {
+  for (const index of named(input).keys()) {
     const decided = matchResource(policy, input.action, spellings(input, index), options)
     if (decided?.rule.effect === "deny") return { effect: "deny", denial: decided.rule } as const
     if (!decided || decided.rule.effect === "ask") effect = "ask"

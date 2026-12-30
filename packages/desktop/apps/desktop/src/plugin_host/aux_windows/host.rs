@@ -6,6 +6,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 #[cfg(not(target_arch = "wasm32"))]
+use opencode_ui::virtual_key::with_prefixed_key;
+#[cfg(not(target_arch = "wasm32"))]
 use rune::{AppSpec, Cx, WindowHandle, WindowSpec, col, el};
 use rune::{AppHandle, El, Tx};
 use rustc_hash::FxHashMap;
@@ -45,6 +47,8 @@ pub struct AuxHostConfig {
     pub focused_embed_tab: Option<u64>,
     #[cfg(not(target_arch = "wasm32"))]
     pub live_scale: f32,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub families: (String, String),
 }
 
 /// Kernel state slot present on auxiliary plugin windows.
@@ -60,7 +64,7 @@ pub struct AuxEditorEntry {
 /// Per-auxiliary-window shadow editors synced back to the owning parent window's `EditorStore`.
 #[derive(Default)]
 pub struct AuxEditorsSlot {
-    pub editors: FxHashMap<(String, usize), AuxEditorEntry>,
+    pub editors: FxHashMap<String, FxHashMap<usize, AuxEditorEntry>>,
 }
 
 /// Kernel state slot holding shadow editors for editable `ui.field` nodes in auxiliary windows.
@@ -97,7 +101,13 @@ pub fn get_or_seed_aux_editor<'a>(
     seed_ver: u64,
 ) -> &'a mut rune::TextEdit {
     let slot = app.kernel.slots.get_mut(&AUX_EDITORS);
-    let entry = slot.editors.entry((plugin.to_owned(), index)).or_insert_with(|| {
+    if !slot.editors.contains_key(plugin) {
+        slot.editors.insert(plugin.to_owned(), FxHashMap::default());
+    }
+    let Some(by_index) = slot.editors.get_mut(plugin) else {
+        unreachable!("plugin entry inserted immediately above");
+    };
+    let entry = by_index.entry(index).or_insert_with(|| {
         let mut edit = rune::TextEdit::new(seed_text);
         let a = edit.text.floor_char_boundary(seed_anchor.min(edit.text.len()));
         let b = edit.text.floor_char_boundary(seed_focus.min(edit.text.len()));
@@ -125,8 +135,16 @@ pub fn get_or_seed_aux_editor<'a>(
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sync_aux_editor_to_parent(aux: &mut App, plugin: &str, index: usize) {
     let Some(parent) = parent_app(aux) else { return };
-    let key = (plugin.to_owned(), index);
-    let Some(entry) = aux.kernel.slots.get_mut(&AUX_EDITORS).editors.get_mut(&key) else { return };
+    let Some(entry) = aux
+        .kernel
+        .slots
+        .get_mut(&AUX_EDITORS)
+        .editors
+        .get_mut(plugin)
+        .and_then(|by_index| by_index.get_mut(&index))
+    else {
+        return;
+    };
     let text = entry.edit.text.clone();
     let anchor = entry.edit.anchor;
     let focus = entry.edit.focus;
@@ -225,14 +243,14 @@ pub fn aux_render_context() -> Option<(AppHandle<App>, Option<rune::Waker>)> {
 
 /// Whether `app` is a lightweight plugin auxiliary window.
 pub fn is_aux(app: &App) -> bool {
-    app.kernel.slots.try_get(&AUX_HOST).is_some_and(|s| s.config.is_some())
+    app.kernel.slots.try_untracked(&AUX_HOST).is_some_and(|s| s.config.is_some())
 }
 
 /// Owning parent window's `AppHandle<App>` when `app` is a plugin auxiliary window.
 pub fn parent_app(app: &App) -> Option<AppHandle<App>> {
     app.kernel
         .slots
-        .try_get(&AUX_HOST)
+        .try_untracked(&AUX_HOST)
         .and_then(|s| s.config.as_ref())
         .map(|c| c.parent_app.clone())
 }
@@ -242,7 +260,7 @@ pub fn parent_app(app: &App) -> Option<AppHandle<App>> {
 pub fn aux_live_scale(app: &App) -> f32 {
     app.kernel
         .slots
-        .try_get(&AUX_HOST)
+        .try_untracked(&AUX_HOST)
         .and_then(|s| s.config.as_ref())
         .map(|c| c.live_scale)
         .filter(|s| *s > 0.0)
@@ -252,7 +270,15 @@ pub fn aux_live_scale(app: &App) -> f32 {
 /// Records which embed tab currently has keyboard/IME focus inside an auxiliary window.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn set_aux_focused_embed(app: &mut App, tab_id: Option<u64>) {
-    if let Some(cfg) = app.kernel.slots.try_get_mut(&AUX_HOST).and_then(|s| s.config.as_mut()) {
+    let changed = app
+        .kernel
+        .slots
+        .try_untracked(&AUX_HOST)
+        .and_then(|s| s.config.as_ref())
+        .is_some_and(|c| c.focused_embed_tab != tab_id);
+    if changed
+        && let Some(cfg) = app.kernel.slots.try_get_mut(&AUX_HOST).and_then(|s| s.config.as_mut())
+    {
         cfg.focused_embed_tab = tab_id;
     }
 }
@@ -268,7 +294,7 @@ pub fn forward_requests(app: &mut App) {
     let key = app
         .kernel
         .slots
-        .try_get(&AUX_HOST)
+        .try_untracked(&AUX_HOST)
         .and_then(|s| s.config.as_ref())
         .map_or(0, |c| c.mailbox_key);
     PENDING_FORWARD.with(|q| q.borrow_mut().entry(key).or_default().extend(asked));
@@ -282,17 +308,26 @@ pub fn forward_requests(app: &mut App) {
     });
 }
 
-/// Minimal `poll` for auxiliary windows: stays completely idle unless woken by parent updates.
+/// Stores the auxiliary window's waker so renderer-tier changes can wake [`poll_aux`].
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn poll_aux(s: &mut App, now: f64, _tx: &mut Tx) -> bool {
+fn setup_aux(s: &mut App, waker: rune::Waker) {
+    *s.waker = Some(waker);
+}
+
+/// Minimal `poll` for auxiliary windows: stays idle unless woken by parent updates or a
+/// renderer-tier transition that changes GPU-gated text rendering.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn poll_aux(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     *s.clock = now;
-    false
+    crate::text_rendering::poll(s, tx)
 }
 
 /// View function for a lightweight plugin auxiliary window.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
+    crate::text_rendering::note_renderer(s, cx.renderer_kind(), cx.render_tier());
     let _render_tier = opencode_ui::style::enter_render_tier(cx.render_tier());
+    let _system_accent = opencode_ui::enter_system_accent(cx.core.system_accent);
     match cx.system_contrast() {
         Some(c) => crate::themes::set_active(crate::themes::contrast(&c)),
         None => crate::themes::set_active(&s.settings.theme),
@@ -308,44 +343,64 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
     let mailbox_key = cfg.mailbox_key;
     let generation = cfg.generation;
     let transparent = cfg.transparent;
-    let parent_miss = cfg.parent_app.clone();
-    let plugin_miss = cfg.plugin_id.to_string();
-    let win_miss = cfg.window_id.clone();
-    let body = rune::memo::memo_with_hash(format!("plugin-aux-body-{mailbox_key}"), generation, || {
-        if let Some(tree) = take_mailbox(mailbox_key) {
-            tree
-        } else {
-            // Environment change (scale / color scheme) invalidated memo: ask parent to re-render.
-            parent_miss.update(move |parent_app: &mut App, tx: &mut Tx| {
-                super::force_rerender(parent_app, &plugin_miss, &win_miss, mailbox_key, tx);
-            });
-            el().w_full().h_full()
+    let mut key_buf = [0u8; 20];
+    let mut key_at = key_buf.len();
+    let mut n = mailbox_key;
+    loop {
+        key_at -= 1;
+        key_buf[key_at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
         }
+    }
+    let mailbox_digits = std::str::from_utf8(&key_buf[key_at..]).unwrap_or("0");
+    let body = with_prefixed_key("plugin-aux-body-", mailbox_digits, |k| {
+        rune::memo::memo_with_hash(k, generation, || {
+            if let Some(tree) = take_mailbox(mailbox_key) {
+                tree
+            } else {
+                // Environment change (scale / color scheme) invalidated memo: ask parent to re-render.
+                let plugin_miss = cfg.plugin_id.to_string();
+                let win_miss = cfg.window_id.clone();
+                cfg.parent_app.update(move |parent_app: &mut App, tx: &mut Tx| {
+                    super::force_rerender(parent_app, &plugin_miss, &win_miss, mailbox_key, tx);
+                });
+                el().w_full().h_full()
+            }
+        })
     });
     let parent_resize = cfg.parent_app.clone();
     let plugin_resize = cfg.plugin_id.to_string();
     let win_resize = cfg.window_id.clone();
-    let mut root = col()
-        .key(format!("plugin-aux-root-{mailbox_key}"))
+    let mut root = with_prefixed_key("plugin-aux-root-", mailbox_digits, |k| col().key(k))
         .w_full()
         .h_full()
         .hover_motion_within(instant, instant)
         .on_layout_tx(move |aux: &mut App, [_, _, w, h], tx| {
-            let changed = aux
+            let (scale_changed, size_changed) = aux
                 .kernel
                 .slots
-                .try_get_mut(&AUX_HOST)
-                .and_then(|slot| slot.config.as_mut())
-                .is_some_and(|c| {
-                    c.live_scale = env_scale;
-                    if (c.last_size.0 - w).abs() > 0.5 || (c.last_size.1 - h).abs() > 0.5 {
-                        c.last_size = (w, h);
-                        true
-                    } else {
-                        false
-                    }
+                .try_untracked(&AUX_HOST)
+                .and_then(|slot| slot.config.as_ref())
+                .map_or((false, false), |c| {
+                    (
+                        c.live_scale.to_bits() != env_scale.to_bits(),
+                        (c.last_size.0 - w).abs() > 0.5 || (c.last_size.1 - h).abs() > 0.5,
+                    )
                 });
-            if changed {
+            if (scale_changed || size_changed)
+                && let Some(c) =
+                    aux.kernel.slots.try_get_mut(&AUX_HOST).and_then(|slot| slot.config.as_mut())
+            {
+                if scale_changed {
+                    c.live_scale = env_scale;
+                }
+                if size_changed {
+                    c.last_size = (w, h);
+                }
+            }
+            if size_changed {
                 let p = plugin_resize.clone();
                 let id = win_resize.clone();
                 parent_resize.update(move |parent_app: &mut App, tx: &mut Tx| {
@@ -389,12 +444,14 @@ pub(super) struct SpawnParams {
     pub theme: String,
     pub scheme: crate::settings::Scheme,
     pub reduced_motion: bool,
+    pub text_renderer: crate::text_rendering::TextRenderer,
+    pub families: (&'static str, &'static str),
     pub generation: u64,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn on_aux_focus(s: &mut App, focused: bool, _: &mut Tx) {
-    let Some(cfg) = s.kernel.slots.try_get(&AUX_HOST).and_then(|slot| slot.config.as_ref()) else {
+    let Some(cfg) = s.kernel.slots.try_untracked(&AUX_HOST).and_then(|slot| slot.config.as_ref()) else {
         return;
     };
     let parent = cfg.parent_app.clone();
@@ -408,7 +465,7 @@ fn on_aux_focus(s: &mut App, focused: bool, _: &mut Tx) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn on_aux_close(s: &mut App, _: &mut Tx) {
-    let Some(cfg) = s.kernel.slots.try_get(&AUX_HOST).and_then(|slot| slot.config.as_ref()) else {
+    let Some(cfg) = s.kernel.slots.try_untracked(&AUX_HOST).and_then(|slot| slot.config.as_ref()) else {
         return;
     };
     let parent = cfg.parent_app.clone();
@@ -422,7 +479,7 @@ fn on_aux_close(s: &mut App, _: &mut Tx) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn on_aux_ime(s: &mut App, ime: &rune::Ime, _: &mut Tx) -> bool {
-    let Some(cfg) = s.kernel.slots.try_get(&AUX_HOST).and_then(|slot| slot.config.as_ref()) else {
+    let Some(cfg) = s.kernel.slots.try_untracked(&AUX_HOST).and_then(|slot| slot.config.as_ref()) else {
         return false;
     };
     let Some(tab_id) = cfg.focused_embed_tab else {
@@ -464,6 +521,8 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
         theme,
         scheme,
         reduced_motion,
+        text_renderer,
+        families,
         generation,
     } = params;
     let initial_title: &'static str = if title.is_empty() {
@@ -475,21 +534,30 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
     let init_plugin = plugin_id.clone();
     let init_win = window_id.clone();
     let init_theme = theme;
+    let init_families = (families.0.to_owned(), families.1.to_owned());
+    let initial_smoothing = crate::text_rendering::effective_mode(
+        text_renderer,
+        crate::text_rendering::HardwareGpu::Pending,
+    );
     let app_spec = AppSpec {
         fonts: crate::fonts(),
-        families: crate::appearance::launch_families(),
+        families,
+        setup: Some(setup_aux),
         poll: Some(poll_aux),
         ..AppSpec::new(initial_title, (width, height), App::default, view)
     };
     let mut rune_app = rune::App::new(app_spec)
         .gpu_backend(rune::GpuBackend::Metal)
         .color_scheme(scheme.color_scheme())
+        .font_smoothing(initial_smoothing)
         .cpu_first(crate::appearance::launch_cpu_first())
+        .release_gpu_when_minimized(std::time::Duration::from_secs(30))
         .init(move || {
             let mut app = App { kernel: crate::kernel::build(), ..App::default() };
             *app.window = crate::windows::Window::unsaved();
             app.settings.theme = init_theme;
             app.settings.scheme = scheme;
+            app.settings.text_renderer = text_renderer;
             *app.appearance_state.reduced_motion = reduced_motion;
             app.kernel.slots.insert(
                 &AUX_HOST,
@@ -504,6 +572,7 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
                         last_size: (width, height),
                         focused_embed_tab: None,
                         live_scale: 1.0,
+                        families: init_families,
                     }),
                 },
             );

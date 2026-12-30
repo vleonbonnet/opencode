@@ -5,25 +5,25 @@
 //! messages before any server answers, with no `serde_json::Value` trees built on boot.
 //!
 //! The layout is private to this module and versioned ([`MIN_VERSION`]..=[`VERSION`]): older
-//! compatible versions decode cleanly while writes emit [`VERSION`] (`[7, count, codec, payload]`,
-//! `codec`: `0` raw, `1` `zstd -1` native, `2` raw deflate `wasm32`); unknown versions decode as
+//! compatible versions decode cleanly while writes emit [`VERSION`] (`[8, count, codec, payload]`,
+//! `codec`: `0` raw, `1` `zstd --fast=1` native, `2` raw deflate `wasm32`); unknown versions decode as
 //! none, and the session waits for the server as it would without a preview.
 
 use std::sync::Arc;
 
 use super::cold_chunks::{read_assistant_core, read_compaction, read_notice_core, write_assistant_core, write_compaction, write_notice_core};
 use super::{Attachment, Message, ModelRef, Outcome, ProseText, Tokens, ToolPayload, intern_model};
-use crate::mention::{MentionKind, UserMention};
-use crate::prompt::PathAttachment;
-use crate::quote::PromptComment;
+mod extras;
+use extras::{read_user_extras, skip_extras, user_extras};
+mod search;
+pub use search::for_each_search_body;
 
-/// Oldest layout [`decode`] still reads (`2`, `4`, and `5` share the pre-`ToolPayload` wire layout;
-/// `3` had `context_tokens`; `6` packs raw `ToolPayload` slices uncompressed; `7` adds `codec`).
+/// Oldest layout [`decode`] still reads (`2`/`4`/`5` pre-`ToolPayload`, `3` `context_tokens`, `6` raw `ToolPayload`, `7` `codec`, `8` catalog mentions).
 pub const MIN_VERSION: u8 = 2;
 /// First layout version that writes the 1-byte compression codec tag after `count`.
 const FIRST_CODEC_VERSION: u8 = 7;
 /// Current layout version written by [`encode`].
-pub const VERSION: u8 = 7;
+pub const VERSION: u8 = 8;
 const HEADER_FIXED: usize = 2; // version byte + codec byte (excludes count varint)
 const CODEC_RAW: u8 = 0;
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,8 +37,7 @@ const MAX_DECOMPRESSED_BYTES: usize = 8 << 20;
 /// Caps libzstd's internal sliding window to `2^23 = 8 MiB` matching [`MAX_DECOMPRESSED_BYTES`].
 #[cfg(not(target_arch = "wasm32"))]
 const ZSTD_WINDOW_LOG_MAX: u32 = 23;
-/// An inline file larger than this keeps its name and kind but not its bytes (the server's
-/// copy fills it in once it answers): a preview stays a few pages of the database.
+/// Inline files larger than this keep only name and kind (the server fills bytes) so previews stay small.
 pub(super) const INLINE_MAX: usize = 4 * 1024;
 
 fn varint_len(mut v: usize) -> usize {
@@ -81,16 +80,23 @@ pub(super) fn compress_smaller(body: &[u8]) -> Option<(u8, Vec<u8>)> {
 
 fn decompress_body(codec: u8, src: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
     if src.is_empty() { return None; }
-    let cap = src.len().saturating_mul(4).min(max_bytes).min(64 * 1024);
-    let mut out = Vec::with_capacity(cap);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if codec != CODEC_ZSTD { return None; }
+        if let Ok(Some(raw_len)) = zstd::zstd_safe::get_frame_content_size(src)
+            && raw_len <= max_bytes as u64
+            && let Ok(len) = usize::try_from(raw_len)
+            && zstd::zstd_safe::find_frame_compressed_size(src) == Ok(src.len())
+            && let Some(out) = super::tool::ColdStr::decompress_frame_exact(src, len)
+        { return Some(out); }
+    }
+    let mut out = Vec::with_capacity(src.len().saturating_mul(4).min(max_bytes).min(64 * 1024));
     #[cfg(not(target_arch = "wasm32"))]
     {
         use std::io::Read as _;
-        if codec != CODEC_ZSTD { return None; }
-        let limit = (max_bytes as u64).saturating_add(1);
         let mut dec = zstd::stream::read::Decoder::with_buffer(src).ok()?.single_frame();
         dec.window_log_max(ZSTD_WINDOW_LOG_MAX).ok()?;
-        dec.by_ref().take(limit).read_to_end(&mut out).ok()?;
+        dec.by_ref().take((max_bytes as u64).saturating_add(1)).read_to_end(&mut out).ok()?;
         (out.len() <= max_bytes && dec.finish().is_empty()).then_some(out)
     }
     #[cfg(target_arch = "wasm32")]
@@ -103,7 +109,7 @@ fn decompress_body(codec: u8, src: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
 
 /// Uncompressed wire-format preview (`[VERSION, count_varint, CODEC_RAW, body...]`) serialized
 /// directly from borrowed `&[Message]` slices without deep-cloning message trees, ready for
-/// off-UI compression (`zstd -1` native, fast deflate on `wasm32`) via [`RawEncoded::finish`].
+/// off-UI compression (`zstd --fast=1` native, fast deflate on `wasm32`) via [`RawEncoded::finish`].
 #[must_use]
 pub struct RawEncoded {
     raw: Vec<u8>,
@@ -115,21 +121,15 @@ impl RawEncoded {
     /// Number of messages serialized into this payload.
     pub fn count(&self) -> usize { self.count }
 
-    /// Compresses the serialized body (when `>= 512 B` and strictly smaller) and returns the final
-    /// versioned wire bytes, bit-for-bit identical to [`encode_suffix_within`] /
-    /// [`encode_prefix_within`].
+    /// Compresses the body when `>= 512 B` and smaller, matching [`encode_suffix_within`] / [`encode_prefix_within`].
     pub fn finish(self) -> Vec<u8> { finish_packed(self.raw, self.header_len) }
 
     /// Returns the uncompressed versioned wire payload (`[VERSION, count_varint, CODEC_RAW, body...]`)
     /// without running compression, remaining 100% backwards-compatible with [`decode`] and [`count`].
     pub fn into_raw(self) -> Vec<u8> { self.raw }
 
-    /// Finalizes into valid `v7` wire bytes bounded by `max_bytes`:
-    /// - When `self.raw.len() <= max_bytes`, returns `CODEC_RAW` directly with zero compression cost.
-    /// - When a single oversized final message exceeds `max_bytes`, attempts compression so
-    ///   compressible giant messages stay within budget; if the compressed payload still exceeds
-    ///   `max_bytes`, returns a valid empty `v7` payload (`[VERSION, 0, CODEC_RAW]`) so persisted
-    ///   previews/copies never grow unbounded.
+    /// Finalizes into valid `v7` wire bytes within `max_bytes`: returns `CODEC_RAW` when already
+    /// in budget, otherwise compresses (returning `[VERSION, 0, CODEC_RAW]` if still oversized).
     pub fn finish_raw_or_compress_within(self, max_bytes: usize) -> Vec<u8> {
         if self.raw.len() <= max_bytes {
             return self.raw;
@@ -190,7 +190,7 @@ fn finish_packed(raw: Vec<u8>, header_len: usize) -> Vec<u8> {
 #[cfg(not(target_arch = "wasm32"))]
 fn finish_scratch(scratch: &mut Vec<u8>, header_len: usize) -> Vec<u8> {
     try_pack_raw(scratch, header_len).unwrap_or_else(|| {
-        if scratch.capacity() > super::tool::ColdStr::MAX_TLS_SCRATCH_CAP { std::mem::take(scratch) } else { scratch.to_vec() }
+        if scratch.capacity() > super::tool::ColdStr::MAX_RETAINED_TLS_SCRATCH_CAP { std::mem::take(scratch) } else { scratch.to_vec() }
     })
 }
 
@@ -379,8 +379,9 @@ fn read_messages(r: &mut R<'_>, n: usize, version: u8, extras: Extras) -> Option
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// Stack-allocated streaming 64-bit word-chunked FNV-1a hasher and byte counter (`0 B` heap
-/// allocation) producing the exact bit-for-bit hash of the contiguous wire byte stream.
+/// Stack-allocated streaming 64-bit word-chunked FNV-1a hasher and logical wire-byte counter
+/// (`0 B` heap allocation, `0` decompressions). Cold/settled string slots hash their in-memory
+/// representation tag and payload/digest via `write_repr` while keeping `len` equal to wire size.
 struct ChunkHasher {
     hash: u64,
     len: usize,
@@ -389,13 +390,13 @@ struct ChunkHasher {
 }
 
 impl ChunkHasher {
-    const fn new() -> Self {
-        Self { hash: FNV_OFFSET, len: 0, tail: [0; 8], tail_len: 0 }
-    }
+    const fn new() -> Self { Self { hash: FNV_OFFSET, len: 0, tail: [0; 8], tail_len: 0 } }
 
     #[inline]
-    fn write_byte(&mut self, b: u8) {
-        self.len += 1;
+    fn write_byte(&mut self, b: u8) { self.len += 1; self.feed_byte(b); }
+
+    #[inline]
+    fn feed_byte(&mut self, b: u8) {
         self.tail[self.tail_len] = b;
         self.tail_len += 1;
         if self.tail_len == 8 {
@@ -406,9 +407,11 @@ impl ChunkHasher {
     }
 
     #[inline]
-    fn write_slice(&mut self, mut bytes: &[u8]) {
+    fn write_slice(&mut self, bytes: &[u8]) { self.len += bytes.len(); self.feed_slice(bytes); }
+
+    #[inline]
+    fn feed_slice(&mut self, mut bytes: &[u8]) {
         if bytes.is_empty() { return; }
-        self.len += bytes.len();
         if self.tail_len > 0 {
             let need = 8 - self.tail_len;
             if bytes.len() < need {
@@ -435,21 +438,20 @@ impl ChunkHasher {
     }
 
     #[inline]
+    fn write_repr(&mut self, tag: u8, raw_len: usize, bytes: &[u8]) {
+        self.len = self.len.saturating_add(varint_len(raw_len)).saturating_add(raw_len);
+        self.feed_byte(tag);
+        self.feed_slice(&(raw_len as u64).to_le_bytes());
+        self.feed_slice(&(bytes.len() as u64).to_le_bytes());
+        self.feed_slice(bytes);
+    }
+
+    #[inline]
     fn finish(self) -> (usize, u64) {
         let mut h = self.hash;
-        for &b in &self.tail[..self.tail_len] {
-            h = (h ^ u64::from(b)).wrapping_mul(FNV_PRIME);
-        }
+        for &b in &self.tail[..self.tail_len] { h = (h ^ u64::from(b)).wrapping_mul(FNV_PRIME); }
         (self.len, h ^ (self.len as u64).rotate_left(17))
     }
-}
-
-/// Fast 64-bit word-chunked FNV-1a over contiguous encoded chunk bytes (identical to [`W::hasher`]).
-#[inline]
-pub(super) fn hash_raw_bytes(bytes: &[u8]) -> u64 {
-    let mut h = ChunkHasher::new();
-    h.write_slice(bytes);
-    h.finish().1
 }
 
 enum WireSink {
@@ -462,18 +464,14 @@ pub(super) struct W(WireSink);
 
 impl W {
     fn from_vec(v: Vec<u8>) -> Self { Self(WireSink::Buf(v)) }
-    fn counter() -> Self { Self(WireSink::Count(0)) }
+    pub(super) fn counter() -> Self { Self(WireSink::Count(0)) }
     pub(super) fn with_capacity(cap: usize) -> Self { Self(WireSink::Buf(Vec::with_capacity(cap))) }
     pub(super) fn hasher() -> Self { Self(WireSink::Hash(ChunkHasher::new())) }
     pub(super) fn into_inner(self) -> Vec<u8> {
         match self.0 { WireSink::Buf(v) => v, WireSink::Hash(_) | WireSink::Count(_) => Vec::new() }
     }
     pub(super) fn finish_hash(self) -> (usize, u64) {
-        match self.0 {
-            WireSink::Hash(h) => h.finish(),
-            WireSink::Buf(v) => (v.len(), hash_raw_bytes(&v)),
-            WireSink::Count(n) => (n, 0),
-        }
+        match self.0 { WireSink::Hash(h) => h.finish(), WireSink::Buf(v) => (v.len(), 0), WireSink::Count(n) => (n, 0) }
     }
     pub(super) fn len(&self) -> usize {
         match &self.0 { WireSink::Buf(v) => v.len(), WireSink::Hash(h) => h.len, WireSink::Count(n) => *n }
@@ -507,10 +505,11 @@ impl W {
     pub(super) fn b(&mut self, v: bool) { self.push(u8::from(v)); }
     pub(super) fn f(&mut self, v: f64) { self.extend_slice(&v.to_le_bytes()); }
     pub(super) fn s(&mut self, v: &str) { self.bytes(v.as_bytes()); }
-    fn write_cold<'a>(&mut self, expected: usize, write: impl FnOnce(&mut Vec<u8>) -> bool, cow: impl FnOnce() -> std::borrow::Cow<'a, str>) {
-        let mut hdr = [0u8; 10];
+    /// Writes a cold/settled field for `Buf` or `Count`; callers handle `Hash` via `write_repr`.
+    fn write_cold(&mut self, expected: usize, write: impl FnOnce(&mut Vec<u8>) -> bool) {
         match &mut self.0 {
             WireSink::Buf(v) => {
+                let mut hdr = [0u8; 10];
                 let prefix_pos = v.len();
                 v.extend_from_slice(encode_varint(expected as u64, &mut hdr));
                 let data_start = v.len();
@@ -523,17 +522,27 @@ impl W {
                 }
             }
             WireSink::Count(n) => { *n = n.saturating_add(varint_len(expected)).saturating_add(expected); }
-            WireSink::Hash(h) => { let c = cow(); h.write_slice(encode_varint(c.len() as u64, &mut hdr)); h.write_slice(c.as_bytes()); }
+            WireSink::Hash(_) => {}
         }
     }
     pub(super) fn cold_str(&mut self, s: &super::tool::ColdStr) {
-        if let Some(p) = s.as_plain_str() { self.s(p); } else { self.write_cold(s.raw_len(), |v| s.write_into_vec(v), || s.as_cow()); }
+        if let WireSink::Hash(h) = &mut self.0 { let (t, n, b) = s.raw_hash_parts(); h.write_repr(t, n, b); }
+        else if let Some(p) = s.as_plain_str() { self.s(p); }
+        else { self.write_cold(s.raw_len(), |v| s.write_into_vec(v)); }
     }
     pub(super) fn prose(&mut self, s: &ProseText) {
-        if let Some(p) = s.as_live_str() { self.s(p); } else { self.write_cold(s.len(), |v| s.write_into_vec(v), || s.as_cow()); }
+        if let WireSink::Hash(h) = &mut self.0 {
+            if let Some(p) = s.as_live_str() { h.write_repr(u8::from(s.is_settled()), p.len(), p.as_bytes()); }
+            else { h.write_repr(2, s.len(), &s.content_hash().to_le_bytes()); }
+        } else if let Some(p) = s.as_live_str() { self.s(p); }
+        else { self.write_cold(s.len(), |v| s.write_into_vec(v)); }
     }
     pub(super) fn reasoning(&mut self, s: &super::ReasoningText) {
-        if let Some(p) = s.as_live_str() { self.s(p); } else { self.write_cold(s.len(), |v| s.write_into_vec(v), || s.as_cow()); }
+        if let WireSink::Hash(h) = &mut self.0 {
+            if let Some(p) = s.as_live_str() { h.write_repr(0, p.len(), p.as_bytes()); }
+            else { h.write_repr(1, s.len(), &s.content_hash().to_le_bytes()); }
+        } else if let Some(p) = s.as_live_str() { self.s(p); }
+        else { self.write_cold(s.len(), |v| s.write_into_vec(v)); }
     }
     pub(super) fn opt_cold_str(&mut self, v: Option<&super::tool::ColdStr>) {
         self.b(v.is_some());
@@ -611,82 +620,6 @@ fn read_message(r: &mut R<'_>, version: u8, extras: Extras) -> Option<Message> {
     })
 }
 
-/// What a user message keeps beside its text, from the stores the timeline reads.
-fn user_extras(w: &mut W, id: &str) {
-    write_files(w, &super::user_files(id), Some(INLINE_MAX));
-    let paths = crate::mention::user_path_attachments(id);
-    w.n(paths.len());
-    for p in paths.iter() {
-        w.s(&p.name);
-        w.s(&p.mime);
-        w.s(&p.path);
-    }
-    let comments = crate::quote::user_comments(id);
-    w.s(&if comments.is_empty() { String::new() } else { serde_json::to_string(&*comments).unwrap_or_default() });
-    let mentions = crate::mention::user_mentions(id);
-    w.n(mentions.len());
-    for m in mentions.iter() {
-        w.n(m.range.start);
-        w.n(m.range.end);
-        w.push(match m.kind {
-            MentionKind::Agent => 0,
-            MentionKind::Skill => 1,
-            MentionKind::File => 2,
-            MentionKind::Directory => 3,
-            MentionKind::Session => 4,
-            MentionKind::Image => 5,
-        });
-    }
-    w.oi(super::user_created(id));
-}
-
-fn skip_extras(r: &mut R<'_>) -> Option<()> {
-    for _ in 0..r.n()? { r.raw()?; r.raw()?; r.raw()?; if r.b()? { r.raw()?; } }
-    for _ in 0..r.n()? { r.raw()?; r.raw()?; r.raw()?; }
-    r.raw()?;
-    for _ in 0..r.n()? { r.n()?; r.n()?; r.u8()?; }
-    r.oi()?;
-    Some(())
-}
-
-fn read_user_extras(r: &mut R<'_>, id: &str) -> Option<()> {
-    let files = read_files(r)?;
-    if !files.is_empty() {
-        super::attachment::restore_user_files(id, files);
-    }
-    let paths = (0..r.n()?).map(|_| Some(PathAttachment { name: r.s()?, mime: r.s()?, path: r.s()?, mentions: Vec::new() })).collect::<Option<Vec<_>>>()?;
-    if !paths.is_empty() {
-        crate::mention::restore_user_path_attachments(id, paths);
-    }
-    // Comments are few and rare: their own small JSON.
-    let comments = r.s()?;
-    if !comments.is_empty() {
-        crate::quote::restore_user_comments(id, serde_json::from_str::<Vec<PromptComment>>(&comments).unwrap_or_default());
-    }
-    let mentions = (0..r.n()?)
-        .map(|_| {
-            let range = r.n()?..r.n()?;
-            let kind = match r.u8()? {
-                0 => MentionKind::Agent,
-                1 => MentionKind::Skill,
-                2 => MentionKind::File,
-                3 => MentionKind::Directory,
-                4 => MentionKind::Session,
-                5 => MentionKind::Image,
-                _ => MentionKind::File,
-            };
-            Some(UserMention { range, kind })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    if !mentions.is_empty() {
-        crate::mention::restore_user_mentions(id, mentions);
-    }
-    if let Some(at) = r.oi()? {
-        super::restore_user_created(id, at);
-    }
-    Some(())
-}
-
 pub(super) fn write_files(w: &mut W, files: &[Attachment], cap: Option<usize>) {
     w.n(files.len());
     for Attachment { mime, name, bytes, media } in files {
@@ -757,12 +690,12 @@ fn read_legacy_json(r: &mut R<'_>, buf: &mut Vec<u8>, depth: usize) -> Option<()
         0 => buf.extend_from_slice(b"null"),
         1 => buf.extend_from_slice(b"false"),
         2 => buf.extend_from_slice(b"true"),
-        3 => serde_json::to_writer(&mut *buf, &r.i()?).ok()?,
+        3 => crate::json::to_writer_dyn(&mut *buf, &r.i()?).ok()?,
         4 => match serde_json::Number::from_f64(r.f()?) {
-            Some(n) => serde_json::to_writer(&mut *buf, &n).ok()?,
+            Some(n) => crate::json::to_writer_dyn(&mut *buf, &n).ok()?,
             None => buf.extend_from_slice(b"null"),
         },
-        5 => serde_json::to_writer(&mut *buf, r.str_slice()?).ok()?,
+        5 => crate::json::to_writer_dyn(&mut *buf, r.str_slice()?).ok()?,
         6 => {
             let n = r.n()?;
             buf.push(b'[');
@@ -777,7 +710,7 @@ fn read_legacy_json(r: &mut R<'_>, buf: &mut Vec<u8>, depth: usize) -> Option<()
             buf.push(b'{');
             for i in 0..n {
                 if i > 0 { buf.push(b','); }
-                serde_json::to_writer(&mut *buf, r.str_slice()?).ok()?;
+                crate::json::to_writer_dyn(&mut *buf, r.str_slice()?).ok()?;
                 buf.push(b':');
                 read_legacy_json(r, buf, depth + 1)?;
             }

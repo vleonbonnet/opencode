@@ -3,12 +3,12 @@
 
 use std::collections::HashSet;
 
+use super::actions::ops;
 use super::state::{
-    Entry, Row, RowKind, ValidPreset, by_provider, catalog_offers_speeds, catalog_row, current_preset,
-    group_rows, integration_of, listed_models, model_account, model_account_name, model_row,
-    number_rows,
+    Entry, Heading, Row, RowKind, ValidPreset, by_provider, catalog_row_with_prefix, group_rows, listed_models,
+    model_row,
 };
-use super::{Preset, provider_display_name, same_preset};
+use super::{Preset, same_preset};
 use crate::{PickerHost, Pickers};
 
 /// What starts the id of a row in the account groups. A favorite or a recent model has a row
@@ -18,12 +18,11 @@ pub const CATALOG: &str = "all:";
 /// Recent rows: few enough that the first account's models show under them without scrolling.
 const RECENT_ROWS: usize = 3;
 
-/// The models Recent lists, as the menu opens: the model in use when no favorite is it, then the
-/// models used last that are not starred.
-pub fn recent_at_open<S: PickerHost>(s: &S) -> Vec<String> {
+#[inline(never)]
+fn recent_at_open_ops(s: &dyn ops::PresetOps) -> Vec<String> {
     let pk = s.pickers();
-    let favorites = super::state::valid_presets(s);
-    let now = current_preset(s);
+    let favorites = ops::valid_presets(s);
+    let now = ops::current_preset(s);
     let starred: HashSet<&str> = favorites.iter().map(|f| f.model.key.as_ref()).collect();
     let mut out: Vec<String> = Vec::with_capacity(RECENT_ROWS);
     if let Some(now) = &now
@@ -42,6 +41,13 @@ pub fn recent_at_open<S: PickerHost>(s: &S) -> Vec<String> {
         }
     }
     out
+}
+
+/// The models Recent lists, as the menu opens: the model in use when no favorite is it, then the
+/// models used last that are not starred.
+#[inline]
+pub fn recent_at_open<S: PickerHost>(s: &S) -> Vec<String> {
+    recent_at_open_ops(s)
 }
 
 /// The list with nothing typed: Favorites, Recent, then every model by account.
@@ -81,36 +87,22 @@ pub(super) fn entries<'a>(
         recent.push(row);
     }
 
-    // Favorites and Recent carry no account headings, so two rows there that share a model's name
-    // say what tells them apart: who is paid, or who serves it when that is the same.
-    let top: Vec<&Row<'a>> = favorites.iter().chain(&recent).collect();
-    let apart = |row: &Row<'a>| -> Option<String> {
-        let twin = top.iter().find(|other| other.id != row.id && other.model.name == row.model.name)?;
-        Some(if model_account(pk, twin.model) != model_account(pk, row.model) {
-            model_account_name(pk, row.model)
-        } else {
-            provider_display_name(&row.model.group, integration_of(pk, row.model))
-        })
-    };
-    let hosts: Vec<Option<String>> = top.iter().map(|row| apart(row)).collect();
-    let (favorite_hosts, recent_hosts) = hosts.split_at(favorites.len());
-
-    let mut out: Vec<Entry<'a>> = Vec::new();
-    let mut section = |label: &str, rows: Vec<Row<'a>>, hosts: &[Option<String>]| {
-        if rows.is_empty() {
-            return;
-        }
-        out.push(Entry::Heading { label: label.to_owned() });
-        for (row, host) in rows.into_iter().zip(hosts) {
-            out.push(Entry::Row { row, number: None, host: host.clone() });
-        }
-    };
-    section(opencode_i18n::t!("model.presets.view.presets"), favorites, favorite_hosts);
-    section(opencode_i18n::t!("dialog.model.recent"), recent, recent_hosts);
-
-    if catalog_offers_speeds(pk) && !pk.presets_store.speeds_noted() {
-        out.push(Entry::Moved);
+    let mut out = Vec::new();
+    if !favorites.is_empty() {
+        out.push(Entry::Section {
+            heading: Heading::Favorites,
+            label: opencode_i18n::t!("model.presets.view.presets").to_owned(),
+            rows: favorites,
+        });
     }
+    if !recent.is_empty() {
+        out.push(Entry::Section {
+            heading: Heading::Recent,
+            label: opencode_i18n::t!("dialog.model.recent").to_owned(),
+            rows: recent,
+        });
+    }
+
     // Keep account groups stable when starring a model. Offers appear on their own rows.
     let mut listed = by_provider(pk, &[], listed_models(pk));
     // OpenCode's free models last, as the model dialog lists them (`opencode#66847`): their
@@ -118,14 +110,9 @@ pub(super) fn entries<'a>(
     listed.sort_by_key(|model| model.free());
     let models: Vec<Row<'a>> = listed
         .into_iter()
-        .map(|model| {
-            let mut row = catalog_row(pk, agent, valid, model, None);
-            row.id = format!("{CATALOG}{}", row.id);
-            row
-        })
+        .map(|model| catalog_row_with_prefix(pk, agent, valid, model, None, CATALOG))
         .collect();
     out.extend(group_rows(pk, models));
 
-    // ⌘1 to ⌘9 are the first nine rows, whatever they are, as in a search.
-    number_rows(out)
+    out
 }

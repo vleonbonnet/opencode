@@ -6,8 +6,8 @@
 //!   polled once per tick whatever the number of windows.
 //! - **Loading** ([`runtime::boot`], [`sources`]): the built-ins are compiled into the binary (a
 //!   debug build runs them from the repository, so saving one reloads it); `--plugin-dir`,
-//!   overrides and installed plugins come from their folders, and one from outside the app waits
-//!   for a one-time OK ([`trust`]) keyed by its files' SHA-256.
+//!   overrides and installed plugins come from their folders, starting enabled unless turned off in
+//!   Settings.
 //! - **Lifecycle** ([`runtime::lifecycle`]): `drive`, `reload`, `poll`, and `toggle`.
 //! - **Contributions** reach the app's surfaces ([`surfaces`], [`contrib`], [`panels`],
 //!   [`commands`], [`ui::view`]).
@@ -31,7 +31,7 @@ pub use opencode_plugin_runtime::{catalogs, flyout, icons, images, machines, tas
 
 pub use bridge::{commands, console, cx, project_request, requests, server_sources, servers, stores};
 pub(crate) use bridge::contrib;
-pub use runtime::{app_half, sources, trust};
+pub use runtime::{app_half, sources};
 #[cfg(not(target_arch = "wasm32"))]
 pub use runtime::types;
 pub(crate) use runtime::{dormant, memory, plugin, vm};
@@ -56,11 +56,11 @@ pub(crate) use feature::notify_updater_state_changed;
 pub use flyout::{Flyout, FlyoutEvent, Overlay};
 #[cfg(not(target_arch = "wasm32"))]
 pub use machines::HotEffect;
-pub use machines::{Hot, Life, LifeEffect, LifeEvent, LiveVm, Trust, TrustEffect, TrustEvent};
+pub use machines::{Hot, Life, LifeEffect, LifeEvent, LiveVm};
 pub use plugin::{Half, Plugin};
+pub(crate) use plugin::{clear_server_resources, retry_failed_resources};
 pub use runtime::boot::{boot_builtin, doze_owed, ensure_plugin_running, first_frame, setup};
 #[cfg(not(target_arch = "wasm32"))] pub use runtime::lifecycle::dispose_window;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use runtime::sidecar::{
     on_plugins_updated as on_sidecar_plugins_updated,
     retry_if_failed as retry_sidecar_plugins_if_failed,
@@ -81,9 +81,8 @@ pub use surfaces::{
     invalidate_perf_window_slots, window_overlay_slots, window_slot,
 };
 pub(crate) use surfaces::WINDOW_SLOT_REGIONS;
-pub use trust::dialog as trust_dialog;
 pub use ui::slots::{composer_before_slots, composer_toolbar_slots, draft_pill_views, location_menu_slots, panel_end_slots, panel_end_slots_version, panel_new_list_slots, panel_new_slots};
-pub use ui::view::settings_section;
+pub use ui::view::{gui_plugin_rows, settings_section};
 
 use crate::App;
 
@@ -115,7 +114,8 @@ pub fn signal_epoch() -> u64 {
 
 pub(crate) use scopes::{
     SurfaceScope, bump_all_scopes, bump_contribution, bump_for_plugin, bump_scope, bump_window_slots,
-    scope_epoch, slot_scope_epoch, surface_epoch_for_key, window_slots_epoch,
+    note_vm_entry, scope_epoch, slot_scope_epoch, surface_epoch_for_key, window_slots_epoch,
+    with_surface_version_cache,
 };
 pub use scopes::{
     composer_surfaces_version, header_surfaces_version, session_surfaces_version,
@@ -166,8 +166,6 @@ pub struct PluginHost {
     disabled: BTreeSet<String>,
     /// Whether plugin enabled/disabled overrides have been loaded from storage (or the boot packet).
     records_known: bool,
-    /// Plugins from outside the app the user OKed: plugin id → the SHA-256 of their files.
-    trusted: BTreeMap<String, String>,
     pub(crate) shared: bridge::shared::Shared,
     /// Contributed servers whose health check is on its way.
     checking: HashSet<String>,
@@ -385,9 +383,12 @@ impl PluginHost {
         self.records_known
     }
 
-    /// Whether the user explicitly disabled plugin `id`.
+    pub fn record_key<'a>(&self, id: &'a str) -> std::borrow::Cow<'a, str> { opencode_plugin_runtime::sources::record_key(id, self.list.iter().find(|p| p.manifest.id == id).and_then(|p| p.half.server.as_deref())) }
+    pub fn store_key<'a>(&self, id: &'a str) -> std::borrow::Cow<'a, str> { opencode_plugin_runtime::sources::secret_owner(id, self.list.iter().find(|p| p.manifest.id == id).and_then(|p| p.half.server.as_deref())) }
+    /// Whether the user explicitly disabled plugin id (built-ins cannot be disabled).
     pub fn is_disabled(&self, id: &str) -> bool {
-        self.disabled.contains(id)
+        if self.list.iter().any(|p| p.manifest.id == id && p.tier == Tier::Bundled) { return false; }
+        self.disabled.contains(self.record_key(id).as_ref())
     }
 
     /// Whether plugin `id` is still queued in deferred post-first-frame boot (`boot.later`).
@@ -396,17 +397,15 @@ impl PluginHost {
     }
 
     /// Whether plugin `id` is running, dormant (ready to wake on first use), or a bundled
-    /// built-in queued for deferred boot and not disabled by the user.
+    /// built-in queued for deferred boot.
     pub fn plugin_available(&self, id: &str) -> bool {
         if let Some(p) = self.list.iter().find(|p| p.manifest.id == id) {
             return p.life.listed();
         }
-        !self.disabled.contains(id)
-            && self
-                .boot
-                .later()
-                .iter()
-                .any(|f| f.manifest.id == id && f.tier == Tier::Bundled && f.error.is_none())
+        self.boot
+            .later()
+            .iter()
+            .any(|f| f.manifest.id == id && f.tier == Tier::Bundled && f.error.is_none())
     }
 
     /// The running plugins.
@@ -506,12 +505,19 @@ fn server_id_str(key: &opencode_kit::servers::ServerKey) -> &str {
 /// Whether a currently running plugin registered a matching listener for `ty` on the checked-out
 /// server (`Some("*")`, exact server match, or default window server match).
 pub fn has_running_listener_for_active_server(app: &App, ty: &str) -> bool {
+    has_running_listener_for_server(app, crate::servers::runtime::active(app), ty)
+}
+
+fn has_running_listener_for_server(
+    app: &App,
+    target: &opencode_kit::servers::ServerKey,
+    ty: &str,
+) -> bool {
     if !has_running_listener(app, ty) {
         return false;
     }
-    let active = crate::servers::runtime::active(app);
     let desired = crate::servers::runtime::desired(app);
-    let srv = server_id_str(active);
+    let srv = server_id_str(target);
     let is_window_srv = srv == server_id_str(&desired);
     rune::Tracked::untracked(&app.plugins).running().any(|(_, p)| {
         p.half.events.borrow().iter().any(|(_, prefix, server, _)| {
@@ -533,6 +539,17 @@ pub fn wants_event_for_active_server(app: &App, ty: &str) -> bool {
         return true;
     }
     dormant::listens(app, ty) || has_running_listener_for_active_server(app, ty)
+}
+
+/// Like [`wants_event_for_active_server`], evaluated against an arbitrary `server` without
+/// checking out or swapping to that server's half.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn wants_event_for_server(
+    app: &App,
+    server: &opencode_kit::servers::ServerKey,
+    ty: &str,
+) -> bool {
+    dormant::listens(app, ty) || has_running_listener_for_server(app, server, ty)
 }
 
 /// Queues a server event for the plugins listening for its type, delivered on the next poll

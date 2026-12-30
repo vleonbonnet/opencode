@@ -10,7 +10,7 @@ export * as CacheGate from "./gate.js"
 // The runner builds each request as upstream does; `build` names what it adds. A dry run goes through `consent`, and
 // the runner builds again with the consent it returns.
 
-import { AI, AIError, type LLMRequest, type StreamOptions } from "@opencode/ai/effect"
+import { AI, AIError, type TextRequest, type StreamOptions } from "@opencode/ai/effect"
 import { STALE_THINKING_ERROR } from "@opencode/schema/session-cache"
 import { Context, Effect, Exit, Option, Stream } from "effect"
 import { StepFailedError } from "../error.js"
@@ -51,7 +51,7 @@ export interface Build {
 
 /** A prepared request: the context provides the WebSocket pool its options may name. */
 type Prepared = {
-  readonly request: LLMRequest
+  readonly request: TextRequest
   readonly options: StreamOptions
   readonly context?: Context.Context<never>
 }

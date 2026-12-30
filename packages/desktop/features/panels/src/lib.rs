@@ -18,6 +18,9 @@ pub mod keys;
 pub mod menus;
 pub mod persist;
 pub mod resize;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod split_bridge;
 pub mod state;
 pub mod tabs;
 pub mod view;
@@ -29,8 +32,8 @@ use opencode_ui::palette::Pal;
 
 pub use host::{PanelChrome, PanelsHost};
 pub use keys::{
-    close_side_tab_from_key, closing_side_entry, panels_ime, panels_key, poll_panels, select_adjacent_side_tab,
-    try_close_side_tab,
+    close_side_tab_from_key, closing_side_entry, panels_escape_key, panels_ime, panels_key,
+    poll_panels, select_adjacent_side_tab, try_close_side_tab,
 };
 pub use menus::{
     LAUNCHER_POSE_SCROLL, PosePaneTarget, designated_pose_pane, launcher_pose_scroll, };
@@ -43,7 +46,7 @@ pub use state::{
     hide_side_tab,
     keeping_keyboard, live_new_tabs, move_side_tab, open_side_new_tab, open_side_tab, open_side_tab_for_session,
     pane_shown_tab, panes_shown, peek_resolved_side_region, promote_preview_tab, release_strip_width_holds, reopen_closed_side_tab, resolve_side_region, select_side_tab,
-    session_side, session_side_mut, show_pane_tab, show_side_tab, shown_new_tab, side_mounted, side_open,
+    session_side, session_side_mut, set_side_region_open, show_pane_tab, show_side_tab, shown_new_tab, side_mounted, side_open,
     side_stored_open, side_tab_visible, tab_state, toggle_bottom_region, toggle_side_region,
 };
 pub use tabs::{ClosedSideTab, SessionTabState, SessionTabs, panel_key, split_panel_key};
@@ -139,10 +142,16 @@ pub struct PanelTabDesc {
 }
 
 impl PanelTabDesc {
+    #[inline]
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self::new_inner(id.into(), title.into())
+    }
+
+    #[inline(never)]
+    fn new_inner(id: String, title: String) -> Self {
         Self {
-            id: id.into(),
-            title: title.into(),
+            id,
+            title,
             icon: None,
             badge: None,
             pinned: false,

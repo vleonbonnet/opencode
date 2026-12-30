@@ -38,6 +38,7 @@ const makeWriteFixture = () => {
     reads: Array<{ target: string; length?: number }>
     writes: string[]
     denyAction?: string
+    onAssert?: (input: Permission.AssertInput) => void
     formatFile: (target: string) => Effect.Effect<boolean>
   } = {
     assertions: [],
@@ -48,7 +49,10 @@ const makeWriteFixture = () => {
 
   const permission = permissionLayer({
     assert: (input) =>
-      Effect.sync(() => fixture.assertions.push(input)).pipe(
+      Effect.sync(() => {
+        fixture.assertions.push(input)
+        fixture.onAssert?.(input)
+      }).pipe(
         Effect.andThen(
           input.action === fixture.denyAction
             ? Effect.fail(
@@ -175,15 +179,16 @@ describe("WriteTool", () => {
         })
       return withTool(tmp.path, fixture, (registry) =>
         Effect.gen(function* () {
-          yield* Effect.promise(() => fs.writeFile(target, "old\n"))
           expect(yield* executeTool(registry, call({ path: "formatted.txt", content: "format me" }))).toMatchObject({
             status: "completed",
             metadata: {
               files: [
                 {
                   file: "formatted.txt",
-                  status: "modified",
-                  patch: expect.stringMatching(/-old\n[\s\S]*\+FORMAT ME/),
+                  status: "added",
+                  additions: 1,
+                  deletions: 0,
+                  patch: expect.stringContaining("+FORMAT ME"),
                 },
               ],
             },
@@ -211,7 +216,13 @@ describe("WriteTool", () => {
               content: [{ type: "text", text: "Wrote file successfully: existing.txt" }],
               metadata: {
                 files: [
-                  expect.objectContaining({ file: "existing.txt", status: "modified", additions: 1, deletions: 1 }),
+                  {
+                    file: "existing.txt",
+                    status: "modified",
+                    additions: 1,
+                    deletions: 1,
+                    patch: expect.stringMatching(/-before[\s\S]*\+after/),
+                  },
                 ],
               },
             })
@@ -463,4 +474,28 @@ describe("WriteTool", () => {
       ).pipe(Effect.provideService(Tracer.Tracer, tracer))
     })
   })
+
+  it.live("isolates returned metadata from permission hooks that mutate the preview diff", () =>
+    withTempDir((tmp) => {
+      const fixture = makeWriteFixture()
+      fixture.onAssert = (input) => {
+        const files = input.metadata?.files as Array<{ patch: string }> | undefined
+        if (files?.[0]) files[0].patch = "mutated-by-hook"
+      }
+      return withTool(tmp.path, fixture, (registry) =>
+        executeTool(registry, call({ path: "hook.txt", content: "after" })),
+      ).pipe(
+        Effect.andThen((settled) =>
+          Effect.sync(() => {
+            expect(settled).toMatchObject({
+              status: "completed",
+              metadata: {
+                files: [{ file: "hook.txt", status: "added", patch: expect.stringContaining("+after") }],
+              },
+            })
+          }),
+        ),
+      )
+    }),
+  )
 })

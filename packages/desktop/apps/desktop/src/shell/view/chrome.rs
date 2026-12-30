@@ -70,23 +70,34 @@ thread_local! {
     };
 }
 
+/// Tighter Windows titlebar row when no horizontal tabs sit in it (side tabs / inbox): 36pt
+/// (+ 1pt inset = 37pt, keeping 4pt above and 5pt below untouched 28pt controls). Top tabs stay
+/// at 44pt to match macOS's 44pt (8 + 28 + 8) rather than going tighter than macOS.
+const WINDOWS_SIDE_TITLEBAR_H: f32 = 36.0;
+
 /// The titlebar's height in window points at the app's `zoom`, for `Cx::titlebar_height`.
-/// Desktop's 44 grows with a zoom in and holds zoomed out, as its caption buttons do
-/// (`titleBarOverlay`).
+/// Grows with a zoom in and holds zoomed out, as Windows caption buttons do (`titleBarOverlay`).
 pub(crate) fn titlebar_height(zoom: f32) -> f32 {
     TITLEBAR_H * zoom.max(1.0)
 }
 
-/// The titlebar macOS declares for `layout` at `zoom` (`titlebar.tsx`): top tabs' 36pt band
-/// with the traffic lights at its start, 14pt in and centred on its controls; at the window's
-/// top edge, `(14, 14)`, while a narrow window keeps the row along its foot (`bottom`); or the
-/// sidebar header's 48pt line, the buttons centred 27pt in and 32pt down at every zoom, as the
-/// sidebar's icons are (`macVerticalTrafficLights`).
-pub(crate) fn mac_titlebar(layout: TabLayout, zoom: f32, bottom: bool) -> Titlebar {
-    match layout {
-        TabLayout::Horizontal if bottom => Titlebar::new((TOP_ROW_H * zoom).round()).traffic_lights(14.0, 14.0),
-        TabLayout::Horizontal => Titlebar::new((TOP_ROW_H * zoom).round()).traffic_lights(14.0, (22.0 * zoom - 7.0).round()),
-        TabLayout::Vertical => Titlebar::new(TITLEBAR_H).traffic_lights((27.0 * zoom - 7.0).round(), (32.0 * zoom - 7.0).round()),
+/// The main window's Windows/Linux titlebar height for `layout` at `zoom`.
+pub(crate) fn layout_titlebar_height(layout: TabLayout, zoom: f32) -> f32 {
+    let base = if WINDOWS && layout == TabLayout::Vertical { WINDOWS_SIDE_TITLEBAR_H } else { TITLEBAR_H };
+    base * zoom.max(1.0)
+}
+
+/// The titlebar macOS declares at `zoom` (`titlebar.tsx`): the 36pt titlebar row (`has_row`,
+/// for top tabs or a row reserved by persistent plugin items) with the traffic lights at its
+/// start, 14pt in and centred on its controls; at the window's top edge, `(14, 14)`, while a
+/// narrow window keeps the row along its foot (`bottom`); or the sidebar header's 48pt line,
+/// the buttons centred 27pt in and 32pt down at every zoom, as the sidebar's icons are
+/// (`macVerticalTrafficLights`).
+pub(crate) fn mac_titlebar(has_row: bool, zoom: f32, bottom: bool) -> Titlebar {
+    match (has_row, bottom) {
+        (true, true) => Titlebar::new((TOP_ROW_H * zoom).round()).traffic_lights(14.0, 14.0),
+        (true, false) => Titlebar::new((TOP_ROW_H * zoom).round()).traffic_lights(14.0, (22.0 * zoom - 7.0).round()),
+        (false, _) => Titlebar::new(TITLEBAR_H).traffic_lights((27.0 * zoom - 7.0).round(), (32.0 * zoom - 7.0).round()),
     }
 }
 
@@ -108,7 +119,7 @@ pub(crate) fn saved_mac_titlebar() -> Titlebar {
     let layout = crate::arg("--tab-layout").map_or_else(|| settings.effective_tab_layout(), |layout| TabLayout::parse(Some(&layout)));
     let zoom = crate::tabs::load_zoom().or_else(|| crate::arg("--zoom").and_then(|z| z.parse::<f32>().ok())).unwrap_or(1.0);
     let eff = super::active_zoom(zoom.clamp(crate::shortcuts::ZOOM_MIN, crate::shortcuts::ZOOM_MAX));
-    mac_titlebar(layout, eff, false)
+    mac_titlebar(layout == TabLayout::Horizontal, eff, false)
 }
 
 /// Notes the window's chrome for this frame's view (`view::app`), drawn at the app's `zoom`.
@@ -123,7 +134,7 @@ pub(crate) fn set_chrome(insets: ChromeInsets, zoom: f32, scale: f32, layout: Ta
     let caption_row = WINDOWS || (cfg!(target_os = "linux") && insets.height > 0.0);
     let (row_h, row_pad) = match () {
         // Full screen hides the caption buttons, not the row.
-        _ if caption_row => (titlebar_height(zoom) / zoom, 0.0),
+        _ if caption_row => (layout_titlebar_height(layout, zoom) / zoom, 0.0),
         // A narrow page's top row keeps 16 under a top safe area, 8 without one (`titlebar.tsx`'s
         // `mobileTopClearance`: `max(8px, min(16px, env(safe-area-inset-top) * 1000))`).
         _ if layout == TabLayout::Horizontal && narrow && !bottom && notch => (TOP_ROW_H + 8.0, TOP_ROW_PAD + 8.0),
@@ -170,6 +181,12 @@ pub(crate) fn chrome() -> WindowChrome {
     CHROME.with(Cell::get)
 }
 
+/// Replaces the thread-local window chrome and returns the previous value so isolated
+/// `RetainedRegion` splices keep multi-window chrome state isolated.
+pub(crate) fn replace_chrome(next: WindowChrome) -> WindowChrome {
+    CHROME.with(|c| c.replace(next))
+}
+
 pub(crate) fn set_top_slot_h(h: f32) {
     CHROME.with(|c| {
         let mut next = c.get();
@@ -203,7 +220,7 @@ impl WindowChrome {
     }
 
     /// Where the main area starts (`<main>`, `shell.tsx`): right under the titlebar row, above
-    /// the inset the panels keep in it. A plugin's server cover fills it from there.
+    /// the inset the panels keep in it.
     pub fn main_top(&self) -> f32 {
         let bar = if self.bottom { 0.0 } else { self.row_h };
         bar + self.top_slot_h

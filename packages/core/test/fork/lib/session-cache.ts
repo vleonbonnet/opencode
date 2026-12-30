@@ -1,7 +1,7 @@
 // A Session stack whose model is a scripted Anthropic Messages (or OpenAI Chat) provider behind a fake HTTP client:
 // every request is recorded, nothing leaves the process, and replies (streams or errors) are queued by the test.
 
-import { AI, Secret, type LanguageModel } from "@opencode/ai/effect"
+import { AI, Secret, type Model as AIModel } from "@opencode/ai/effect"
 import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -214,7 +214,7 @@ const chatModel = (id: string) =>
     api: ChatCompletions.with({ baseURL: BASE_URL }),
     auth: { type: "key", key: Secret.make("chat-key") },
   })
-const resolvedModel = (model: LanguageModel, variant?: string, credential = "key:test-key") =>
+const resolvedModel = (model: AIModel, variant?: string, credential = "key:test-key") =>
   SessionRunnerModel.resolved(model, {
     capabilities: { tools: true, input: ["text"], output: ["text"] },
     cost: [],
@@ -316,6 +316,7 @@ export const stack = (provider: Provider, options?: { readonly database?: string
         isActive: coordinator.isActive,
         resume: coordinator.run,
         wake: coordinator.wake,
+        poke: coordinator.poke,
         interrupt: (sessionID) => coordinator.interrupt(sessionID),
         awaitIdle: coordinator.awaitIdle,
       })

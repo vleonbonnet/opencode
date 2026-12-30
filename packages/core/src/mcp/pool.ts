@@ -173,7 +173,7 @@ interface Failed {
 }
 
 interface Slot {
-  readonly connection: McpConnection.Connection
+  readonly connection: ReturnType<typeof McpConnection.make>
   readonly holders: Set<Holder>
   readonly lock: Semaphore.Semaphore
   // What the Location that opened the slot connects to.
@@ -182,7 +182,7 @@ interface Slot {
   attempt?: Deferred.Deferred<void>
   start?: Fiber.Fiber<void>
   connected: boolean
-  // Why the last attempt failed, until one connects.
+  // Why the last attempt failed or the connection closed, until one connects.
   failed?: Failed
   // The server can't be shared after all; its holders connect on their own.
   unshared: boolean
@@ -197,8 +197,8 @@ type Mode =
       readonly released: Latch.Latch
       readonly holder: Holder
       readonly connection: McpConnection.Connection
-      readonly raw: McpClient.Connection | undefined
-      readonly client: McpClient.Connection | undefined
+      readonly raw: McpClient.Connection
+      readonly client: McpClient.Connection
     }
   | { readonly _tag: "Private"; readonly connection: McpConnection.Connection }
 
@@ -276,6 +276,7 @@ export const layer = Layer.effect(
             settled: Effect.void,
             closed: (failure) =>
               Effect.gen(function* () {
+                slot.failed = { failure }
                 detach(key, slot)
                 const holders = Array.from(slot.holders)
                 slot.holders.clear()
@@ -401,21 +402,23 @@ export const layer = Layer.effect(
 
     const acquire = Effect.fnUntraced(function* (key: string, spec: McpConnection.Spec, holder: Holder) {
       if (unpoolable.has(key)) return "private" as const
-      const slot = yield* Effect.acquireRelease(
+      const acquired = yield* Effect.acquireRelease(
         Effect.sync(() => {
-          const slot = slots.get(key) ?? open(key, spec)
+          const existing = slots.get(key)
+          const slot = existing ?? open(key, spec)
           slot.holders.add(holder)
-          return slot
+          return { slot, reused: existing?.connected === true }
         }),
-        (slot) => release(key, slot, holder),
+        (acquired) => release(key, acquired.slot, holder),
       )
+      const slot = acquired.slot
       // Started once a holder is registered: the attempt reads its OAuth provider from the holders. A start that
       // finds the shared connection failed tries again for every holder.
       if (!slot.connected && !slot.attempt) slot.start = run(begin(key, slot))
       if (slot.attempt) yield* Deferred.await(slot.attempt)
       holder.observing = true
       if (slot.unshared) return "private" as const
-      if (slot.connected) return slot.connection
+      if (slot.connected) return acquired
       const stopped: Failed = {
         failure: { status: "failed", error: "The shared connection stopped" },
       }
@@ -461,7 +464,7 @@ export const layer = Layer.effect(
       })
 
       const unwrap = (client: McpClient.Connection) =>
-        mode._tag === "Shared" && client === mode.client && mode.raw ? mode.raw : client
+        mode._tag === "Shared" && client === mode.client ? mode.raw : client
 
       // The Location's own connection, for a key that can't be shared.
       const alone = (selected: Selection) =>
@@ -481,7 +484,7 @@ export const layer = Layer.effect(
         })
 
       // Resolves false when the key can't be shared, leaving the start to the Location's own connection.
-      const join = (selected: Selection) =>
+      const join = (selected: Selection, refresh: boolean) =>
         Effect.gen(function* () {
           yield* input.events.connecting
           const claim = yield* Scope.fork(input.scope)
@@ -496,6 +499,8 @@ export const layer = Layer.effect(
               current(holder, () =>
                 Effect.suspend(() => {
                   const raw = connection.client
+                  // Closed already, which every holder hears on its own.
+                  if (!raw) return Effect.void
                   mode = {
                     _tag: "Shared",
                     claim,
@@ -503,7 +508,7 @@ export const layer = Layer.effect(
                     holder,
                     connection,
                     raw,
-                    client: raw ? bind(raw, released) : undefined,
+                    client: bind(raw, released),
                   }
                   return input.events.connected
                 }),
@@ -532,35 +537,33 @@ export const layer = Layer.effect(
             yield* input.events.failed(outcome.failure, outcome.refusal)
             return true
           }
-          const raw = outcome.client
+          if (refresh && outcome.reused) {
+            // Re-list before announcing connected so an explicit reconnect picks up server changes (even
+            // without list_changed) and notifies every holder without closing their in-flight requests.
+            yield* outcome.slot.connection.refresh.pipe(Effect.onInterrupt(() => clear))
+          }
+          const raw = outcome.slot.connection.client
+          // A refusal from any holder can close the slot while we re-list. Its callback waits on this Location's lock.
+          if (!raw) {
+            yield* clear
+            yield* input.events.failed(outcome.slot.failed?.failure ?? { status: "failed", error: "MCP connection closed" })
+            return true
+          }
           mode = {
             _tag: "Shared",
             claim,
             released,
             holder,
-            connection: outcome,
+            connection: outcome.slot.connection,
             raw,
-            client: raw ? bind(raw, released) : undefined,
+            client: bind(raw, released),
           }
           yield* input.events.connected
           return true
         }).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) && !exit.value ? Effect.void : input.events.settled)))
 
-      return {
-        get client() {
-          if (mode._tag === "Shared") return mode.connection.client === mode.raw ? mode.client : undefined
-          return live()?.client
-        },
-        get tools() {
-          return live()?.tools
-        },
-        get prompts() {
-          return live()?.prompts
-        },
-        get skills() {
-          return live()?.skills
-        },
-        start: Effect.gen(function* () {
+      const startWith = (refresh: boolean) =>
+        Effect.gen(function* () {
           // Fork: a start that finds this Location still holding a failed shared connection lets go of it first.
           yield* clear
           if (
@@ -577,9 +580,26 @@ export const layer = Layer.effect(
             )
           }
           const selected = yield* input.select
-          if (!unpoolable.has(selected.key) && (yield* join(selected))) return
+          if (!unpoolable.has(selected.key) && (yield* join(selected, refresh))) return
           yield* alone(selected)
-        }),
+        })
+
+      return {
+        get client() {
+          if (mode._tag === "Shared") return mode.connection.client === mode.raw ? mode.client : undefined
+          return live()?.client
+        },
+        get tools() {
+          return live()?.tools
+        },
+        get prompts() {
+          return live()?.prompts
+        },
+        get skills() {
+          return live()?.skills
+        },
+        start: startWith(false),
+        reconnect: startWith(true),
         stop: Effect.gen(function* () {
           if (mode._tag === "Idle") return
           if (mode._tag === "Private") {

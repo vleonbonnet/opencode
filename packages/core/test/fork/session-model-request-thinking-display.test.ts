@@ -1,9 +1,9 @@
 import { describe, expect } from "bun:test"
-import { Message, SystemPart, type LanguageModel, type RequestOptions } from "@opencode/ai/effect"
+import { Message, SystemPart, type Model as AIModel, type RequestOptions } from "@opencode/ai/effect"
 import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import { mergeJsonRecords, mergeTransport } from "@opencode/ai/fork"
 import { amazonBedrock, googleVertex, minimax } from "@opencode/ai/providers"
-import { compileRequest } from "@opencode/ai/testing"
+import { compileRequest } from "../../../ai/test/lib/testing"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
@@ -38,7 +38,7 @@ const anthropicModel = (id: string, provider = "anthropic") =>
   languageModel({ id, provider, api: Messages.with({ baseURL: "https://api.anthropic.com/v1" }) })
 
 /** MODEL with OPTIONS over its own, `native` and `http` field by field. */
-const withOptions = (model: LanguageModel, options: RequestOptions): LanguageModel => ({
+const withOptions = (model: AIModel, options: RequestOptions): AIModel => ({
   ...model,
   options: {
     ...model.options,
@@ -49,7 +49,7 @@ const withOptions = (model: LanguageModel, options: RequestOptions): LanguageMod
 })
 
 /** The body a request sends: the protocol's lowering with the HTTP body overlaid, as the HTTP transport does. */
-const sent = (model: LanguageModel, kind: "primary" | "compaction" | "generate" | "title" = "primary") =>
+const sent = (model: AIModel, kind: "primary" | "compaction" | "generate" | "title" = "primary") =>
   Effect.gen(function* () {
     const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
     const prepared = yield* requests[kind]({
@@ -72,7 +72,7 @@ const thinkingOf = (body: Record<string, unknown>) => body.thinking
 const converseThinking = (body: Record<string, unknown>) =>
   (body.additionalModelRequestFields as Record<string, unknown> | undefined)?.thinking
 
-const adaptive = (model: LanguageModel) => withOptions(model, { native: { thinking: { type: "adaptive" } } })
+const adaptive = (model: AIModel) => withOptions(model, { native: { thinking: { type: "adaptive" } } })
 
 describe("SessionModelRequest thinking display", () => {
   const messages = {
@@ -86,7 +86,7 @@ describe("SessionModelRequest thinking display", () => {
       "anthropic.claude-sonnet-4-6",
       { api: "messages" },
     ),
-  } satisfies Record<string, LanguageModel>
+  } satisfies Record<string, AIModel>
 
   for (const [name, model] of Object.entries(messages))
     it.effect(`asks ${name} for summarized adaptive thinking`, () =>

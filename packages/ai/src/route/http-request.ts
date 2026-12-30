@@ -3,7 +3,7 @@
 import { Effect } from "effect"
 import { internal, isCustom } from "../api-internal.js"
 import * as ProviderShared from "../protocols/shared.js"
-import type { LLMRequest } from "../schema/index.js"
+import type { TextRequest } from "../schema/index.js"
 import { Auth } from "./auth.js"
 import { endpoint, label, prepareRequest, requireBaseURL } from "./client.js"
 import { resolve } from "./credential.js"
@@ -18,7 +18,7 @@ import { Send } from "./send.js"
  * rendered for accounting as often as needed. An API that runs itself has no HTTP form and fails.
  */
 export const compileHttpRequest = Effect.fn("LLM.compileHttpRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
   options?: { readonly authenticate?: boolean },
 ) {
   const api = internal(request.model.api)
@@ -35,5 +35,5 @@ export const compileHttpRequest = Effect.fn("LLM.compileHttpRequest")(function* 
   const headers: Record<string, string> = Object.fromEntries(
     Object.entries(parts.headers).map(([name, value]) => [name, String(value)]),
   )
-  return { url: parts.url, headers, body: parts.bodyText }
+  return { url: parts.url, headers, body: parts.bodyText() }
 })

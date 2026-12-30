@@ -10,7 +10,7 @@ import { Context, Effect, Exit, Layer, Schedule, Schema, Scope } from "effect"
 import type { ChildProcess } from "effect/process"
 import { AI, StreamEvent } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestLLM } from "@opencode/ai/testing"
+import { TestLLM } from "../../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -68,7 +68,7 @@ const model = SessionRunnerModel.node.replace(
 )
 
 type Services = ReturnType<LocationServiceMap.Interface["get"]>
-type LLMRequest = Parameters<TestLLM.Responder>[0]
+type TextRequest = Parameters<TestLLM.Responder>[0]
 
 // Everything both servers share, and a server: the whole app with the real permission service and FLAGS, torn down
 // when its scope closes.
@@ -223,7 +223,7 @@ const toolParts = (sessions: Session.Interface, sessionID: Session.ID) =>
       ),
     )
 
-const text = (request: LLMRequest) => JSON.stringify(request.messages)
+const text = (request: TextRequest) => JSON.stringify(request.messages)
 
 const unanswered = {
   status: "error",
@@ -246,7 +246,7 @@ const restart = (
   calls: () => TestLLM.Response,
   count: number,
   options: {
-    readonly respond?: (request: LLMRequest) => TestLLM.Response | undefined
+    readonly respond?: (request: TextRequest) => TestLLM.Response | undefined
     readonly wait?: boolean
     readonly flags?: string
   } = {},

@@ -51,11 +51,21 @@ pub(super) fn resolve_fork_source<'a>(app: &'a App, session: &str, trigger_looku
 }
 
 impl session_view::TimelineHost for App {
+    fn mention_project_image(&self, directory: &str, dark: bool) -> Option<rune::Pixels> {
+        self.appearance_state.icons.pixels(self.project_at(directory)?, 16.0, dark)
+    }
+
     fn knobs(&self) -> &rune_knobs::Knobs {
         &self.diag.knobs
     }
     fn assistive(&self) -> bool {
         speech::listening(self)
+    }
+    fn screen_reader(&self) -> bool {
+        speech::screen_reader(self)
+    }
+    fn inside_root_document(&self) -> bool {
+        super::super::root_document_active(self)
     }
     fn clock(&self) -> f64 {
         *self.clock
@@ -93,6 +103,10 @@ impl session_view::TimelineHost for App {
         self.settings.timeline_tiles()
     }
     fn timeline_highlighted_row(&self, session: &str) -> Option<&str> {
+        // `session_body` already tracks and stamps `highlighted_row(s, shown)` into `shown_extras`
+        // outside `session-content-*` and `timeline-fade-*`; pause tracking here so `&*app.route`
+        // and `TIMELINE_NAV` never subscribe parked tab regions to cross-tab switches.
+        let _paused = rune::tracked::Paused::new();
         plugin_host::services::timeline::highlighted_row(self, session)
     }
     fn timeline_detail(&self) -> session_view::detail::Detail {
@@ -112,6 +126,19 @@ impl session_view::TimelineHost for App {
         native: rune::El,
     ) -> Option<rune::El> {
         plugin_host::surfaces::code_block(self, p, language, key, code, streaming, version, native)
+    }
+    fn code_blocks_version(&self) -> u64 { plugin_host::surfaces::code_blocks_version(self) }
+    fn enter_code_blocks<R>(&self, session: Option<&str>, f: impl FnOnce() -> R) -> R {
+        plugin_host::bridge::cx::enter_view(self, session, f)
+    }
+    fn active_code_blocks_version() -> u64 { plugin_host::surfaces::active_code_blocks_version() }
+    fn has_markdown_code_blocks() -> bool { plugin_host::surfaces::has_markdown_code_blocks() }
+    fn may_match_markdown_code_block(language: &str) -> bool { plugin_host::surfaces::may_match_markdown_code_block(language) }
+    fn has_diff_code_blocks() -> bool { plugin_host::surfaces::has_diff_code_blocks() }
+    fn markdown_code_block(
+        p: &palette::Pal, language: &str, key: &str, code: &str, streaming: bool,
+    ) -> Option<rune::El> {
+        plugin_host::surfaces::markdown_code_block(p, language, key, code, streaming)
     }
     fn shell_output(&self, shell: &str) -> Option<&str> {
         self.kernel.slots.untracked(&crate::subagents::SHELLS).follow.output(shell)
@@ -164,6 +191,14 @@ impl session_view::TimelineHost for App {
     #[cfg(not(target_arch = "wasm32"))]
     fn mcp_apps_height(&self, session: &str, call: &session_view::tools::Call<'_>) -> f32 {
         crate::surfaces::mcp_apps::height(self, session, call)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn render_mcp_apps_group(&self, p: &palette::Pal, session: &str, calls: &[session_view::tools::Call<'_>]) -> Option<rune::El> {
+        crate::surfaces::mcp_apps::render_group(self, p, session, calls)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mcp_apps_group_height(&self, session: &str, calls: &[session_view::tools::Call<'_>]) -> f32 {
+        crate::surfaces::mcp_apps::group_height(self, session, calls)
     }
     fn flatten_code_mode(&self) -> bool {
         self.settings.new_code_mode_timeline()
@@ -236,6 +271,9 @@ impl session_view::TimelineHost for App {
     fn timeline_frame(&self) -> Option<&'static str> {
         Some("session")
     }
+    fn timeline_target_width(&self) -> Option<f32> {
+        crate::panels::width::read_target_timeline_width()
+    }
     fn active_session_id(&self) -> Option<&str> {
         state::active_session_id(self)
     }
@@ -253,6 +291,9 @@ impl session_view::TimelineHost for App {
     }
     fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
         App::transcript_changed_from(self, session, since)
+    }
+    fn transcript_change_since(&self, session: &str, since: u64) -> Option<(usize, usize)> {
+        App::transcript_change_since(self, session, since)
     }
     fn transcript_source_id(&self) -> u64 {
         rune::Tracked::id(&self.transcripts)
@@ -289,31 +330,6 @@ impl session_view::TimelineHost for App {
     }
     fn session_waiting(&self, session: &str) -> Option<session_view::working::Waiting> {
         state::session_waiting(self, session)
-    }
-    fn background_wait_detail(&self, session: &str) -> Option<String> {
-        use opencode_kit::model::JobKind;
-        use crate::subagents::activity;
-
-        // The wait tool watches only this session, not its descendants (core/src/tool/plugin/wait.ts).
-        let mut counts = [0usize; 3];
-        let mut task = None;
-        for job in self.running_jobs_untracked().filter(|j| j.session_id == session) {
-            match &job.kind {
-                JobKind::Subagent { description, .. } => {
-                    counts[0] += 1;
-                    task = description.lines().map(str::trim).find(|s| !s.is_empty());
-                }
-                JobKind::CodeMode => counts[1] += 1,
-                JobKind::Shell { .. } => counts[2] += 1,
-                // Don't present a partial inventory, raw command, path or job ID.
-                _ => return None,
-            }
-        }
-        match counts {
-            [0, 0, 0] => None,
-            [1, 0, 0] if task.is_some() => task.map(str::to_owned),
-            [agents, scripts, shells] => Some(activity::summary(agents, scripts, activity::MediaCount::default(), shells).label),
-        }
     }
     fn session_revert(&self, session: &str) -> Option<&str> {
         self.session_untracked(session).and_then(opencode_kit::model::SessionInfo::revert)
@@ -375,6 +391,9 @@ impl session_view::TimelineHost for App {
     }
     fn ends_mut(&mut self) -> &mut jump::Ends {
         &mut self.timeline_fx.ends
+    }
+    fn invalidate_jump_controls(&self, id: &str) -> bool {
+        crate::view::invalidate_session_jump_controls_for(self, id)
     }
     fn math_client(&self) -> Option<&rune_kit::math::Client> {
         Some(self.kernel.slots.untracked(&crate::app::MATH))
@@ -578,6 +597,18 @@ impl session_view::TimelineHost for App {
     fn subagent_waiting(&self, child: &str) -> bool {
         state::subagent_waiting(self, child)
     }
+    fn has_running_subagent(&self, session: &str) -> bool {
+        let _paused = rune::tracked::Paused::new();
+        agent_rows::has_shown_running_subagent_row(self, session)
+    }
+    fn drawn_running_subagent(&self, session: &str, wake_on_match: bool) -> Option<bool> {
+        let _paused = rune::tracked::Paused::new();
+        let running = agent_rows::has_drawn_running_subagent_row(self, session);
+        if running && wake_on_match {
+            agent_rows::wake_for_reentered_row(self);
+        }
+        Some(running)
+    }
     fn shell_job_running(&self, shell: &str) -> bool {
         self.running_jobs_untracked().any(|j| {
             matches!(&j.kind, opencode_kit::model::JobKind::Shell { shell_id, .. } if shell_id == shell)
@@ -640,9 +671,6 @@ impl session_view::TimelineHost for App {
     }
     fn on_timeline_near_top(&mut self, session: &str, near_top: bool) -> bool {
         super::pose::on_near_top(self, session, near_top)
-    }
-    fn timeline_pose_layer_id(&self, p: &palette::Pal, session: &str) -> Option<rune::present::RetainedLayerId> {
-        super::pose::layer_id(self, p, session)
     }
     fn on_timeline_selection_change(s: &mut Self, change: &rune::SelectionChange, tx: &mut Tx) {
         quote::selection_changed(s, change, tx);
@@ -716,35 +744,5 @@ impl session_view::TimelineHost for App {
     }
     fn message_footer_version(&self) -> u64 {
         plugin_host::message_footer_version(self)
-    }
-    fn secret_form_pending(
-        &self,
-        call_id: &str,
-        name: &str,
-    ) -> Option<session_view::dock::secret::PendingSecretForm> {
-        state::secret_form_pending(self, call_id, name)
-    }
-    fn secret_draft(&self, form_id: &str) -> Option<&session_view::dock::secret::Draft> {
-        state::secret_draft(self, form_id)
-    }
-    fn secret_draft_mut(
-        &mut self,
-        form_id: &str,
-        default_scope: opencode_kit::model::EnvSecretScope,
-    ) -> Option<&mut session_view::dock::secret::Draft> {
-        Some(
-            self.kernel
-                .slots
-                .get_mut(&crate::question::QUESTION)
-                .secret
-                .draft_mut(form_id, default_scope),
-        )
-    }
-    fn secret_save(&mut self, req: session_view::dock::secret::SaveRequest, _tx: &mut Tx) {
-        self.save_secret_form(req);
-    }
-    fn secret_dismiss(&mut self, form_id: &str, _tx: &mut Tx) {
-        self.kernel.slots.get_mut(&crate::question::QUESTION).secret.forget(form_id);
-        self.dismiss_form(form_id);
     }
 }

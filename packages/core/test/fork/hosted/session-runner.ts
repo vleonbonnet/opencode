@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
-import { StreamEvent, type LanguageModel, type LLMRequest, ToolFailure } from "@opencode/ai/effect"
+import { StreamEvent, type Model as AIModel, type TextRequest, ToolFailure } from "@opencode/ai/effect"
 import { Messages } from "@opencode/ai/apis"
 import { compileHttpRequest } from "@opencode/ai/fork"
-import { TestLLM } from "@opencode/ai/testing"
+import { TestLLM } from "../../../../ai/test/lib/testing"
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Schema, type Scope, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import type { Bus } from "@opencode/core/bus"
@@ -44,13 +44,13 @@ export interface Scenario {
   readonly admit: (text: string) => Effect.Effect<unknown, unknown, unknown>
   readonly resume: Effect.Effect<unknown, unknown, unknown>
   readonly runPrompt: (text: string) => Effect.Effect<unknown, unknown, unknown>
-  readonly requests: ReadonlyArray<LLMRequest>
+  readonly requests: ReadonlyArray<TextRequest>
   readonly context: Effect.Effect<ReadonlyArray<unknown>, unknown, unknown>
   readonly bus: Bus.Interface
   /** Each settled execution, with "user" when the user stopped it, as a declined call does. */
   readonly settlements: ReadonlyArray<{ readonly sessionID: Session.ID; readonly reason?: "user" }>
   /** The model the Session's requests resolve to; a scenario may replace it. */
-  currentModel: LanguageModel
+  currentModel: AIModel
   readonly session: Provided
   /** Holds the `echo` tool's calls until released, once COUNT of them run. */
   readonly blockTools: (
@@ -71,7 +71,7 @@ export interface Harness {
     options?: Tool.Options,
   ) => Effect.Effect<unknown, unknown, unknown>
   readonly sessionID: Session.ID
-  readonly systemTexts: (request: LLMRequest) => ReadonlyArray<string>
+  readonly systemTexts: (request: TextRequest) => ReadonlyArray<string>
   /** Stores a Session, a child of PARENTID when given, as the upstream tests do. */
   readonly insertSession: (id: Session.ID, parentID?: Session.ID) => Effect.Effect<void, never, Provided>
 }
@@ -103,10 +103,16 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts, in
       yield* transformTools(registry, { note_write: writer("note_write") }, { codemode: false })
       yield* transformTools(registry, { catalog_write: writer("catalog_write") }, { codemode: true })
 
-      yield* s.llm.push(TestLLM.toolCall("call-build-note", "note_write", { text: "build" }), TestLLM.stop())
+      yield* s.llm.push(
+        TestLLM.toolCall("call-build-note", "note_write", { text: "build" }),
+        TestLLM.text("Done", "done"),
+      )
       yield* s.runPrompt("Build writes")
       yield* s.bus.publish(SessionEvent.AgentSelected, { sessionID, agent: plan })
-      yield* s.llm.push(TestLLM.toolCall("call-plan-note", "note_write", { text: "plan" }), TestLLM.stop())
+      yield* s.llm.push(
+        TestLLM.toolCall("call-plan-note", "note_write", { text: "plan" }),
+        TestLLM.text("Done", "done"),
+      )
       yield* s.runPrompt("Plan writes")
 
       expect(s.requests).toHaveLength(4)
@@ -203,7 +209,7 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts, in
               codemode
                 ? TestLLM.toolCall("call-guarded", "execute", { code: "return await tools.guarded({})" })
                 : TestLLM.toolCall("call-guarded", "guarded", {}),
-              TestLLM.stop(),
+              TestLLM.text("Done", "done"),
             )
             const exit = yield* s.resume.pipe(Effect.exit)
             expect(executed).toBe(false)
@@ -250,7 +256,7 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts, in
           { codemode: true },
         )
         yield* s.admit("Decline inside Code Mode")
-        yield* s.llm.push(TestLLM.toolCall("call-declined", "execute", { code }), TestLLM.stop())
+        yield* s.llm.push(TestLLM.toolCall("call-declined", "execute", { code }), TestLLM.text("Done", "done"))
         const exit = yield* s.resume.pipe(Effect.exit)
         expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
         expect(s.requests).toHaveLength(1)
@@ -347,7 +353,7 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts, in
             input: { questions: [{ question: "Post it?", header: "Reply", options: [] }] },
           }),
         ),
-        TestLLM.stop(),
+        TestLLM.text("Done", "done"),
       )
       yield* s.resume
       const [, asked] = yield* s.context
@@ -694,15 +700,15 @@ export const forkTests = ({ scenario, transformTools, sessionID, systemTexts, in
     const V1 = "Look something up"
     const V2 = "Look something up. Each lookup may carry a Markdown body."
     /** Each message of a request: its role, or the tools a change defines and withdraws. */
-    const shape = (request: LLMRequest) =>
+    const shape = (request: TextRequest) =>
       request.messages.map((message) =>
         message.role === "system" && message.tools
           ? `tools ${message.tools.add.map((tool) => `+${tool.name}: ${"description" in tool ? tool.description : ""}`).join(", ")}${message.tools.remove.map((name) => ` -${name}`).join("")}`
           : message.role,
       )
-    const lookups = (request: LLMRequest) =>
+    const lookups = (request: TextRequest) =>
       request.tools.flatMap((tool) => (tool.name === "lookup" && "description" in tool ? [tool.description] : []))
-    const body = (request: LLMRequest) =>
+    const body = (request: TextRequest) =>
       Effect.map(compileHttpRequest(request, { authenticate: false }), (compiled) => JSON.parse(compiled.body ?? "{}"))
 
     scenario(

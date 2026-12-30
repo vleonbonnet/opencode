@@ -20,7 +20,7 @@ export * as CacheModel from "./model.js"
 // find an earlier entry within a 20-block lookback of a breakpoint (verified: 20 blocks hit, 22 miss). Automatic-prefix
 // formats (OpenAI-compatible chat, Responses) cache every prefix of a processed request.
 
-import type { LanguageModel } from "@opencode/ai/effect"
+import type { Model as AIModel } from "@opencode/ai/effect"
 import { AnthropicMessages, protocolOf } from "@opencode/ai/fork"
 import { Hash } from "@opencode/util/hash"
 import type { Captured } from "./wire.js"
@@ -652,7 +652,7 @@ export function analyze(request: Captured): Analyzed {
  * asked before it is dropped. Elsewhere (other protocols, AI SDK routes even when they carry Anthropic bodies, models
  * without the binding) the protocol default stays and nothing is checked.
  */
-export const checksThinking = (model: LanguageModel) =>
+export const checksThinking = (model: AIModel) =>
   protocolOf(model) === AnthropicMessages.protocol.id && AnthropicMessages.bindsThinking(model)
 
 /**

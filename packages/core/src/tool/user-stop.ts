@@ -1,5 +1,6 @@
 export * as ToolUserStop from "./user-stop.js"
 
+import { ToolFailure } from "@opencode/ai/effect"
 import { Tool } from "@opencode/schema/tool"
 import { Cause, Predicate, Result } from "effect"
 import { Permission } from "../permission.js"
@@ -15,7 +16,7 @@ export type Interaction = Error | Permission.CancelledError
 const isStop = (value: unknown): value is Error =>
   value instanceof Permission.DeclinedError || Predicate.isTagged(value, "QuestionTool.CancelledError")
 
-/** The user's stop in CAUSE. Promise adapters attach it to Tool.Error, which a Code Mode call wraps in another one. */
+/** The user's stop in CAUSE. Promise adapters attach it to a Tool.Error, which a Code Mode call wraps in a ToolFailure. */
 export const fromCause = <E>(cause: Cause.Cause<E>): Result.Result<Error, Cause.Cause<E>> => find(cause, isStop)
 
 /** The user's stop or the cut permission request in CAUSE, for the call the model made. */
@@ -33,4 +34,5 @@ const find = <A, E>(cause: Cause.Cause<E>, is: (value: unknown) => value is A): 
   return found === undefined ? Result.fail(cause) : Result.succeed(found)
 }
 
-const unwrap = (error: unknown): unknown => (error instanceof Tool.Error ? unwrap(error.error) : error)
+const unwrap = (error: unknown): unknown =>
+  error instanceof Tool.Error || error instanceof ToolFailure ? unwrap(error.error) : error

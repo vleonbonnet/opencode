@@ -3,7 +3,7 @@ export * as CacheRequest from "./request.js"
 // How the fork shapes a model request beyond upstream's: the one-hour prompt cache of a root Session's Claude turns,
 // and the summarized display of Claude's adaptive thinking.
 
-import type { CachePolicyObject, LanguageModel, LLMRequest, ToolDefinition } from "@opencode/ai/effect"
+import type { CacheOptions, Model as AIModel, TextRequest, ToolDefinition } from "@opencode/ai/effect"
 import {
   AnthropicMessages,
   BedrockCache,
@@ -23,16 +23,16 @@ import type { SessionCache } from "./service.js"
 import { CacheWire } from "./wire.js"
 
 // The auto placement (last tool, first and last system parts, conversation tail) with a one-hour TTL.
-const ONE_HOUR_CACHE: CachePolicyObject = { tools: true, system: true, messages: { tail: 1 }, ttl: "1h" }
+const ONE_HOUR_CACHE: CacheOptions = { tools: true, system: true, messages: { tail: 1 }, ttl: "1h" }
 
 // Vercel's gateway wraps the Anthropic Messages protocol under its own protocol ID.
-const speaksAnthropicMessages = (model: LanguageModel) => {
+const speaksAnthropicMessages = (model: AIModel) => {
   const protocol = protocolOf(model)
   return protocol === AnthropicMessages.protocol.id || protocol === "vercel-ai-gateway-messages"
 }
 
 // Bedrock caches some older Claude releases for five minutes only, and the oldest not at all.
-const takesOneHour = (model: LanguageModel) => {
+const takesOneHour = (model: AIModel) => {
   if (!model.id.includes("anthropic.claude-")) return true
   const bedrock = BedrockCache.breakpoints(model)
   return bedrock.supported && bedrock.ttl1h
@@ -46,10 +46,10 @@ const takesOneHour = (model: LanguageModel) => {
  * protocol keep the default TTL their endpoints are known to take.
  */
 export const cachePolicy = (
-  model: LanguageModel,
+  model: AIModel,
   kind: SessionRequestKind,
   session: SessionSchema.Info,
-): CachePolicyObject | undefined =>
+): CacheOptions | undefined =>
   kind === "primary" &&
   session.parentID === undefined &&
   speaksAnthropicMessages(model) &&
@@ -60,10 +60,10 @@ export const cachePolicy = (
 
 /** The cache policy of a request: a TTL configured for the model is the user's choice; otherwise `cachePolicy`'s. */
 export const cache = (
-  model: { readonly cache?: { readonly ttl?: CachePolicyObject["ttl"] }; readonly model: LanguageModel },
+  model: { readonly cache?: { readonly ttl?: CacheOptions["ttl"] }; readonly model: AIModel },
   kind: SessionRequestKind,
   session: SessionSchema.Info,
-): CachePolicyObject | undefined =>
+): CacheOptions | undefined =>
   model.cache?.ttl !== undefined ? { ttl: model.cache.ttl } : cachePolicy(model.model, kind, session)
 
 const SUMMARIZED = { display: "summarized" } as const
@@ -72,14 +72,14 @@ const record = (value: unknown) =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
 
 // Claude 5 and later think adaptively when a request leaves thinking out.
-const thinksByDefault = (model: LanguageModel) => (claudeVersion(model.id)?.major ?? 0) >= 5
+const thinksByDefault = (model: AIModel) => (claudeVersion(model.id)?.major ?? 0) >= 5
 
-const withOptions = (request: LLMRequest, thinking: Record<string, unknown>) => ({
+const withOptions = (request: TextRequest, thinking: Record<string, unknown>) => ({
   ...request,
   native: mergeNativeOptions(request.native, { thinking }),
 })
 
-const withBody = (request: LLMRequest, body: Record<string, unknown>) => ({
+const withBody = (request: TextRequest, body: Record<string, unknown>) => ({
   ...request,
   http: { ...request.http, body: mergeJsonRecords(request.http?.body, body) },
 })
@@ -91,7 +91,7 @@ const withBody = (request: LLMRequest, body: Record<string, unknown>) => ({
  * summarized text, as v1 did. That includes a Claude 5 request that leaves thinking out, as it thinks adaptively. The
  * summary is display only, and every request kind gets the same thinking, so none changes the prefix the others cache.
  */
-export const summarizedThinking = (request: LLMRequest): LLMRequest => {
+export const summarizedThinking = (request: TextRequest): TextRequest => {
   const model = request.model
   if (!/claude/i.test(model.id)) return request
   const options = mergeNativeOptions(model.options?.native, request.native)
@@ -122,11 +122,11 @@ export const summarizedThinking = (request: LLMRequest): LLMRequest => {
 
 /** A request's wire tap: a dry run captures the request, and a sent primary or generate request enters the ledger. */
 export const wire = (input: {
-  readonly request: LLMRequest
+  readonly request: TextRequest
   readonly credential?: string
   readonly kind: SessionRequestKind
   readonly session: SessionSchema.Info
-  readonly model: { readonly ref: Model.Ref; readonly model: LanguageModel }
+  readonly model: { readonly ref: Model.Ref; readonly model: AIModel }
   readonly cache: SessionCache.Interface | undefined
   readonly input: {
     readonly dryRun?: boolean

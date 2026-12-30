@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use opencode_kit::model::{Model, ModelPromotion, ModelRef, ModelSpeed};
+use rustc_hash::FxHashMap;
 
 pub use views::{
     SharedAgentModels, SharedAgents, SharedModelInputCosts, SharedModelLimits, SharedModelPaid,
@@ -82,18 +83,17 @@ pub(super) struct ParsedModels {
     families: HashMap<Box<str>, Arc<str>>,
 }
 
+#[inline]
 fn cmp_key_parts(key: &str, provider: &str, id: &str) -> Ordering {
-    let mut kb = key.as_bytes().iter();
-    let mut rb = provider.as_bytes().iter().chain(b":").chain(id.as_bytes());
-    loop {
-        match (kb.next(), rb.next()) {
-            (Some(a), Some(b)) if a == b => continue,
-            (Some(a), Some(b)) => return a.cmp(b),
-            (Some(_), None) => return Ordering::Greater,
-            (None, Some(_)) => return Ordering::Less,
-            (None, None) => return Ordering::Equal,
-        }
-    }
+    let kb = key.as_bytes();
+    let pb = provider.as_bytes();
+    let Some(rest) = kb.strip_prefix(pb) else {
+        return kb.cmp(pb);
+    };
+    let Some((&sep, rest)) = rest.split_first() else {
+        return Ordering::Less;
+    };
+    sep.cmp(&b':').then_with(|| rest.cmp(id.as_bytes()))
 }
 
 impl ParsedModels {
@@ -126,13 +126,16 @@ impl ParsedModels {
     pub(super) fn from_streamed(
         models: Vec<Model>,
         meta_updates: Vec<StreamedModelMeta>,
-        mut speeds: HashMap<Box<str>, ModelSpeed>,
-        mut promotions: HashMap<Box<str>, ModelPromotion>,
-        mut families: HashMap<Box<str>, Arc<str>>,
+        speeds: FxHashMap<Box<str>, ModelSpeed>,
+        promotions: FxHashMap<Box<str>, ModelPromotion>,
+        families: FxHashMap<Box<str>, Arc<str>>,
         providers_cid: u64,
     ) -> Self {
         let mut out = Self::from_models(models, providers_cid);
         out.apply_streamed_meta(meta_updates);
+        let mut speeds: HashMap<Box<str>, ModelSpeed> = speeds.into_iter().collect();
+        let mut promotions: HashMap<Box<str>, ModelPromotion> = promotions.into_iter().collect();
+        let mut families: HashMap<Box<str>, Arc<str>> = families.into_iter().collect();
         speeds.shrink_to_fit();
         promotions.shrink_to_fit();
         families.shrink_to_fit();

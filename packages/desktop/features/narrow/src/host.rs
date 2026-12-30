@@ -62,6 +62,10 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn settings_open(&self) -> bool {
         false
     }
+    /// Whether the Home screen is currently shown (and Settings is not open).
+    fn home_shown(&self) -> bool {
+        false
+    }
     /// Active server key the window currently works against (empty when unscoped).
     fn active_server_key(&self) -> String {
         String::new()
@@ -161,7 +165,16 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn new_session(&mut self, tx: &mut Tx) {
         let _ = tx;
     }
+    /// Opens Home (from the tabs drawer).
+    fn open_home(&mut self, tx: &mut Tx) {
+        let _ = tx;
+    }
     /// Opens session search (from the tabs drawer).
+    /// What the drawer's search row says ("Search sessions", or "Search" for the unified dialog).
+    fn search_label(&self) -> &'static str {
+        opencode_i18n::t!("command.session.search")
+    }
+
     fn open_session_search(&mut self, tx: &mut Tx) {
         let _ = tx;
     }

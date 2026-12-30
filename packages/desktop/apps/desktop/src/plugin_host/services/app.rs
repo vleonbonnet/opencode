@@ -107,7 +107,6 @@ impl sys_binding::Service for SystemHost {
         _ctx: &mut HostCtx<'_>,
         done: TypedCompleter<Data>,
     ) -> JsResult<()> {
-        self.half.require(spec::Capability::ClipboardRead, "System.ClipboardImageAsync")?;
         if cx::with_app(|_| ()).is_none() {
             return Err(JsError::runtime("System.ClipboardImageAsync needs a window"));
         }
@@ -120,7 +119,6 @@ impl sys_binding::Service for SystemHost {
         _ctx: &mut HostCtx<'_>,
         done: TypedCompleter<Option<String>>,
     ) -> JsResult<()> {
-        self.half.require(spec::Capability::ClipboardRead, "System.ClipboardTextAsync")?;
         if cx::with_app(|_| ()).is_none() {
             return Err(JsError::runtime("System.ClipboardTextAsync needs a window"));
         }
@@ -159,13 +157,26 @@ impl sys_binding::Service for SystemHost {
     }
 
     fn open_path(&self, _ctx: &mut HostCtx<'_>, path: String) -> JsResult<bool> {
-        Ok(open_confined_path(&self.half.id, &path))
+        let owner = opencode_plugin_runtime::sources::secret_owner(
+            &self.half.id,
+            self.half.server.as_deref(),
+        );
+        Ok(open_confined_path(&owner, &path))
     }
 }
 
 struct AppHost {
     vmx: Rc<Vmx>,
     badge_token: usize,
+}
+
+impl AppHost {
+    fn data_owner(&self) -> std::borrow::Cow<'_, str> {
+        opencode_plugin_runtime::sources::secret_owner(
+            &self.vmx.half.id,
+            self.vmx.half.server.as_deref(),
+        )
+    }
 }
 
 impl app_binding::Service for AppHost {
@@ -229,35 +240,35 @@ impl app_binding::Service for AppHost {
     }
 
     fn plugin_data_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
-        Ok(app_meta::plugin_data_dir(&self.vmx.half.id).unwrap_or_default().into())
+        Ok(app_meta::plugin_data_dir(&self.data_owner()).unwrap_or_default().into())
     }
 
     fn temp_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
-        Ok(app_meta::plugin_temp_dir(&self.vmx.half.id).unwrap_or_default().into())
+        Ok(app_meta::plugin_temp_dir(&self.data_owner()).unwrap_or_default().into())
     }
 
     fn read_data_file_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<String>>) -> JsResult<()> {
-        data_fs::read_text(&self.vmx.half.id, rel_path, options, done);
+        data_fs::read_text(&self.data_owner(), rel_path, options, done);
         Ok(())
     }
 
     fn read_data_bytes_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<Bytes>>) -> JsResult<()> {
-        data_fs::read_bytes(&self.vmx.half.id, rel_path, options, done);
+        data_fs::read_bytes(&self.data_owner(), rel_path, options, done);
         Ok(())
     }
 
     fn write_data_file_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, content: Vec<u8>, options: Option<spec::DataFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()> {
-        data_fs::write_file(&self.vmx.half.id, rel_path, content, options, done);
+        data_fs::write_file(&self.data_owner(), rel_path, content, options, done);
         Ok(())
     }
 
     fn list_data_dir_async(&self, _ctx: &mut HostCtx<'_>, rel_path: Option<String>, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<Vec<spec::DirEntry>>>) -> JsResult<()> {
-        data_fs::list_dir(&self.vmx.half.id, rel_path, options, done);
+        data_fs::list_dir(&self.data_owner(), rel_path, options, done);
         Ok(())
     }
 
     fn delete_data_file_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<bool>) -> JsResult<()> {
-        data_fs::delete_file(&self.vmx.half.id, rel_path, options, done);
+        data_fs::delete_file(&self.data_owner(), rel_path, options, done);
         Ok(())
     }
 

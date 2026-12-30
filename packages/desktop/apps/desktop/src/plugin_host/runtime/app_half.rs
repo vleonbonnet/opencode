@@ -178,6 +178,7 @@ pub fn ensure(
     compiled: Option<Compiled>,
     options: Arc<serde_json::Value>,
     provenance: Option<String>,
+    server: Option<Arc<str>>,
 ) {
     #[cfg(not(target_arch = "wasm32"))]
     if QUIT_PHASE.get() != AppQuitPhase::Running {
@@ -189,8 +190,7 @@ pub fn ensure(
     if HALVES.with_borrow(|h| h.iter().any(|a| *a.half.id == *manifest.id)) {
         return;
     }
-    let caps = opencode_plugin_runtime::capabilities::CapabilitySet::from_manifest(manifest, tier);
-    let half = Half::new(&manifest.id, Kind::App, tier, caps, options, provenance);
+    let half = Half::new(&manifest.id, Kind::App, tier, options, provenance, server);
     *half.catalogs.borrow_mut() = catalogs;
     let options = vm::options(half.clone()).with_ui(false);
     let compiled = match compiled {
@@ -292,7 +292,7 @@ pub fn runs(id: &str) -> bool {
     HALVES.with_borrow(|h| h.iter().any(|a| &*a.half.id == id))
 }
 
-/// Stops plugin `id`'s app half (it turned off, slept, or lost trust).
+/// Stops plugin `id`'s app half (it turned off or slept).
 pub fn stop(id: &str) {
     if has_running() && let Some(eng) = engine::ready_any() { (eng.stop_app_half)(id); }
 }
@@ -441,11 +441,13 @@ pub(super) fn probe_idle(
     entry_store_gen: u64,
 ) -> (bool, Option<f64>) {
     let menubar_active = crate::menubar::is_active();
+    #[cfg(not(target_arch = "wasm32"))]
+    let askpass_clean = !services::askpass::has_listeners();
+    #[cfg(target_arch = "wasm32")]
+    let askpass_clean = true;
     HALVES.with_borrow(|halves| {
         if halves.is_empty() {
-            if !menubar_active {
-                return (true, None);
-            }
+            if !menubar_active || !askpass_clean { return (askpass_clean, None); }
             let updater_on = crate::updater::shared_enabled();
             let epoch = menubar_epoch(halves, entry_epoch, entry_store_gen, 0, updater_on);
             return (MENUBAR_EPOCH.get() == Some(epoch), None);
@@ -459,11 +461,8 @@ pub(super) fn probe_idle(
             true
         };
         let mut clean = menubar_clean
+            && askpass_clean
             && APP_HALF_WAKE_SEQ.load(Ordering::Acquire) == LAST_POLLED_WAKE_SEQ.get();
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            clean &= !services::askpass::has_listeners();
-        }
         let cur_closed_seq = services::app_meta::host_window_closed_seq();
         let cur_removed_seq = services::app_meta::workspace_removed_seq();
         let mut earliest: Option<f64> = None;
@@ -764,7 +763,7 @@ pub(super) fn ensure_menubar_halves(app: &mut App) {
         if runs(id)
             || found.error.is_some()
             || !opencode_plugin_runtime::boot::runs_here(&found.manifest, services::app::channel())
-            || app_ref.plugins.disabled.contains(id)
+            || (found.tier != Tier::Bundled && app_ref.plugins.disabled.contains(id))
             || !super::sources::contributions(id).contains(&"MenubarItem")
             || (!found.manifest.stores.is_empty() && !crate::plugin_host::stores::answers_for(id))
         {

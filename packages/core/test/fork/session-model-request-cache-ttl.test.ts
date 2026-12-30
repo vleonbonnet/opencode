@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Message, SystemPart, type LanguageModel } from "@opencode/ai/effect"
+import { Message, SystemPart, type Model as AIModel } from "@opencode/ai/effect"
 import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import {
   amazonBedrock,
@@ -9,7 +9,7 @@ import {
   minimax,
   vercelAIGateway,
 } from "@opencode/ai/providers"
-import { compileRequest } from "@opencode/ai/testing"
+import { compileRequest } from "../../../ai/test/lib/testing"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
@@ -65,7 +65,7 @@ const oneHour = {
     },
   ),
   "Vercel AI Gateway Claude": gateway.model("anthropic/claude-opus-5.5", { api: "messages" }),
-} satisfies Record<string, LanguageModel>
+} satisfies Record<string, AIModel>
 
 const defaultTTL = {
   "a non-Claude model on Anthropic Messages": minimax({ apiKey: "fixture" }).model("MiniMax-M3"),
@@ -84,10 +84,10 @@ const defaultTTL = {
     provider: "openai",
     api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
   }),
-} satisfies Record<string, LanguageModel>
+} satisfies Record<string, AIModel>
 
 const prepare = (
-  model: LanguageModel,
+  model: AIModel,
   kind: "primary" | "compaction" | "generate" | "title" = "primary",
   info: Session.Info = session,
 ) =>

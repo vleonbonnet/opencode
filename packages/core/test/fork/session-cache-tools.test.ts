@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
-import { ai, Message, ToolCallPart, ToolDefinition, type LLMRequest } from "@opencode/ai/effect"
+import { ai, Message, ToolCallPart, ToolDefinition, type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import { compileHttpRequest } from "@opencode/ai/fork"
 import { CacheLedger } from "@opencode/core/session/cache/ledger"
@@ -44,7 +44,7 @@ const result = (call: string) => Message.tool({ id: call, name: "read", result: 
 const request = (input: {
   readonly tools: ReadonlyArray<ToolDefinition>
   readonly messages: ReadonlyArray<Message>
-  readonly model?: LLMRequest["model"]
+  readonly model?: TextRequest["model"]
 }) => ai.request({ model: input.model ?? inline, system: "system", tools: input.tools, messages: input.messages })
 
 const declared = (
@@ -55,7 +55,7 @@ const declared = (
 
 const plan = (input: {
   readonly declared?: CacheTools.Declarations
-  readonly request: LLMRequest
+  readonly request: TextRequest
   readonly reply?: string
 }) => CacheTools.plan({ declared: input.declared, request: input.request, reply: input.reply ?? "msg_reply", time: 1 })
 
@@ -67,7 +67,7 @@ const shape = (messages: ReadonlyArray<Message>) =>
       : `${message.role}${message.id ? ` ${message.id}` : ""}`,
   )
 
-const wire = (value: LLMRequest) =>
+const wire = (value: TextRequest) =>
   Effect.runPromise(compileHttpRequest(value, { authenticate: false })).then((compiled) => ({
     body: JSON.parse(compiled.body ?? "{}"),
     normalized: CacheModel.normalize({
@@ -138,6 +138,32 @@ describe("CacheTools.plan", () => {
       "tool",
     ])
     expect(planned.declarations.changes).toEqual(declarations.changes)
+  })
+
+  test("keeps the tools a side thread's history adds, beside the changes its parent declared", () => {
+    const handoff = Message.make(Message.tools({ add: [define("handoff")] }))
+    const thread = (tools: ReadonlyArray<ToolDefinition>) =>
+      plan({
+        declared: declared([read, question], [{ before: "msg_a2", add: [questionV2], remove: [] }]),
+        request: request({
+          tools,
+          messages: [user("msg_u1"), assistant("msg_a1"), user("msg_u2"), assistant("msg_a2"), handoff, user("msg_s1")],
+        }),
+      })
+    const unchanged = thread([read, questionV2])
+    expect(unchanged.request.tools).toEqual([read, question])
+    expect(shape(unchanged.request.messages)).toEqual([
+      "user msg_u1",
+      "assistant msg_a1",
+      "user msg_u2",
+      "tools +question",
+      "assistant msg_a2",
+      "tools +handoff",
+      "user msg_s1",
+    ])
+    const grown = thread([read, questionV2, grep])
+    expect(shape(grown.request.messages).slice(-3)).toEqual(["tools +handoff", "user msg_s1", "tools +grep"])
+    expect(grown.declarations.changes.at(-1)).toEqual({ before: "msg_reply", add: [grep], remove: [] })
   })
 
   test("removes a tool that is gone and adds a new one", () => {

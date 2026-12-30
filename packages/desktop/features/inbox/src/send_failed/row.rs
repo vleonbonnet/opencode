@@ -28,9 +28,10 @@ fn push_key(out: &mut Vec<u8>, first: &mut bool, key: &str) {
 
 /// Serializes `p` directly to compact JSON bytes, substituting inline attachments with
 /// `blob:<id>` + `blobPrefix` without building an intermediate `serde_json::Value` DOM.
+#[inline(never)]
 fn serialize_prompt_with_blobs(
     p: &Prompt,
-    blob: &mut impl FnMut(&Arc<[u8]>) -> String,
+    blob: &mut dyn FnMut(&Arc<[u8]>) -> String,
 ) -> serde_json::Result<String> {
     // Destructure exhaustively so adding a field to `Prompt` requires updating this serializer.
     let Prompt {
@@ -41,12 +42,12 @@ fn serialize_prompt_with_blobs(
         agents,
         skills,
         display_text,
+        catalog_mentions,
         attachments,
         command,
         comments,
         agent,
         model,
-        secrets,
     } = p;
     let mut out = Vec::with_capacity(text.len().saturating_add(256));
     out.push(b'{');
@@ -100,6 +101,10 @@ fn serialize_prompt_with_blobs(
     serde_json::to_writer(&mut out, skills)?;
     push_key(&mut out, &mut first, "display_text");
     serde_json::to_writer(&mut out, display_text)?;
+    if !catalog_mentions.is_empty() {
+        push_key(&mut out, &mut first, "catalog_mentions");
+        serde_json::to_writer(&mut out, catalog_mentions)?;
+    }
     push_key(&mut out, &mut first, "attachments");
     serde_json::to_writer(&mut out, attachments)?;
     push_key(&mut out, &mut first, "command");
@@ -110,10 +115,6 @@ fn serialize_prompt_with_blobs(
     serde_json::to_writer(&mut out, agent)?;
     push_key(&mut out, &mut first, "model");
     serde_json::to_writer(&mut out, model)?;
-    if !secrets.is_empty() {
-        push_key(&mut out, &mut first, "secrets");
-        serde_json::to_writer(&mut out, secrets)?;
-    }
     out.push(b'}');
     Ok(String::from_utf8(out).unwrap_or_else(|_| "null".into()))
 }

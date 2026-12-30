@@ -34,14 +34,17 @@ named_enum! {
 }
 
 impl GroupBy {
-    /// The Group by choices the sidebar offers: status, or no grouping.
+    /// The Group by choices the sidebar offers: status, project, or no grouping.
     pub fn for_servers(_servers: usize) -> Vec<Self> {
-        vec![Self::None, Self::Status]
+        vec![Self::None, Self::Status, Self::Project]
     }
 
-    /// Grouping the list uses: only Status groups; any other saved choice reads as None.
+    /// Grouping the list uses: Status and Project group; any other saved choice reads as None.
     pub fn effective(self, _servers: usize) -> Self {
-        if self == Self::Status { Self::Status } else { Self::None }
+        match self {
+            Self::Status | Self::Project => self,
+            Self::None | Self::Server | Self::Date => Self::None,
+        }
     }
 }
 
@@ -111,6 +114,10 @@ pub struct NavigationSettings {
     pub sidebar_sort: SidebarSort,
     pub group_by: GroupBy,
     pub manual_group_by: ManualGroupBy,
+    /// Experimental › Sidebar needs attention only: under `GroupBy::Status`, group only
+    /// questions and approvals in the top section (`Needs attention`) and keep unread/failed
+    /// sessions in `Recent` in recency order.
+    pub needs_attention_only: bool,
     pub row_details: RowDetails,
     pub row_layout: Option<RowLayout>,
     /// Each row's second line names its project.
@@ -119,6 +126,8 @@ pub struct NavigationSettings {
     pub show_server: bool,
     /// Each row's first line shows how long ago the session last changed.
     pub show_time: bool,
+    /// A folded section's or group's header counts the sessions in it.
+    pub show_count: bool,
     pub row_actions: Vec<RowAction>,
     pub hide_action: HideAction,
     /// Always off: the menu doesn't offer subagents, so a saved value is ignored.
@@ -136,11 +145,13 @@ impl Default for NavigationSettings {
             sidebar_sort: SidebarSort::Recent,
             group_by: GroupBy::None,
             manual_group_by: ManualGroupBy::None,
+            needs_attention_only: false,
             row_details: RowDetails::Compact,
             row_layout: None,
             show_project: false,
             show_server: false,
             show_time: false,
+            show_count: true,
             row_actions: Vec::new(),
             hide_action: HideAction::Ask,
             subagents: false,
@@ -206,10 +217,12 @@ impl NavigationSettings {
             "sidebarSort": self.sidebar_sort.name(),
             "groupBy": self.group_by.name(),
             "manualGroupBy": self.manual_group_by.name(),
+            "needsAttentionOnly": self.needs_attention_only,
             "rowDetails": self.row_details.name(),
             "showProject": self.show_project,
             "showServer": self.show_server,
             "showTime": self.show_time,
+            "showCount": self.show_count,
             "rowActions": actions,
             "hideAction": self.hide_action.name(),
             "subagents": self.subagents,
@@ -238,10 +251,12 @@ impl NavigationSettings {
             sidebar_sort: if side_tabs { SidebarSort::Manual } else { SidebarSort::parse(v["sidebarSort"].as_str()) },
             group_by: GroupBy::parse(v["groupBy"].as_str()),
             manual_group_by: ManualGroupBy::parse(v["manualGroupBy"].as_str()),
+            needs_attention_only: v["needsAttentionOnly"].as_bool().unwrap_or(d.needs_attention_only),
             row_details: RowDetails::parse(v["rowDetails"].as_str()),
             show_project: v["showProject"].as_bool().unwrap_or(d.show_project),
             show_server: v["showServer"].as_bool().unwrap_or(d.show_server),
             show_time: v["showTime"].as_bool().unwrap_or(d.show_time),
+            show_count: v["showCount"].as_bool().unwrap_or(d.show_count),
             row_layout: RowLayout::from_json(&v["rowLayout"]),
             row_actions: actions,
             hide_action: HideAction::parse(v["hideAction"].as_str()),
