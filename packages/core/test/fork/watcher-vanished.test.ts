@@ -24,13 +24,18 @@ const watchFile = (file: string) =>
     return fiber
   })
 
-// CPU this process spends over `ms`, user and kernel together.
+// The least CPU this process spends in any of three spells of `ms`, user and kernel together: a watch that spins fills
+// them all, while other work, such as a collection after the tests before, fills one.
 const cpuOver = (ms: number) =>
   Effect.promise(async () => {
-    const before = process.cpuUsage()
-    await Bun.sleep(ms)
-    const used = process.cpuUsage(before)
-    return (used.user + used.system) / 1000
+    const spells: number[] = []
+    while (spells.length < 3) {
+      const before = process.cpuUsage()
+      await Bun.sleep(ms)
+      const used = process.cpuUsage(before)
+      spells.push((used.user + used.system) / 1000)
+    }
+    return Math.min(...spells)
   })
 
 describeNative("Watcher on a vanished directory", () => {
