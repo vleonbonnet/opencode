@@ -225,9 +225,10 @@ const toolParts = (sessions: Session.Interface, sessionID: Session.ID) =>
 
 const text = (request: TextRequest) => JSON.stringify(request.messages)
 
+// Not "aborted", which is a user's own stop.
 const unanswered = {
   status: "error",
-  error: { type: "aborted", message: new Permission.CancelledError().message },
+  error: { type: "tool.interrupted", message: new Permission.CancelledError().message },
 }
 
 // Upstream hands a request cut inside a Code Mode program to the program as an error it can catch (#71748), so the
@@ -533,15 +534,15 @@ describe("a permission request OpenCode's restart cut before the user answered",
   )
 })
 
-/** Runs a turn whose first model request runs CODE in Code Mode, and rejects the request it asks, as the user does. */
-const decline = (code: string, flags?: string) =>
+/** Runs a turn whose first model request makes CALLS, and rejects the first of the COUNT requests, as the user does. */
+const decline = (calls: () => TestLLM.Response, count: number, flags?: string) =>
   Effect.gen(function* () {
     const { llm, location, boot } = yield* makeWorld(flags)
     let first = true
     yield* llm.serve((request) => {
       if (first && request.tools.some((tool) => tool.name === "probe")) {
         first = false
-        return TestLLM.toolCall("call-execute", "execute", { code })
+        return calls()
       }
       return TestLLM.text("Done", "done")
     })
@@ -553,13 +554,36 @@ const decline = (code: string, flags?: string) =>
       model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
     })
     yield* one.sessions.prompt({ sessionID: session.id, text: "run it" })
-    const [request] = yield* pending(one.services, 1)
+    const asked = yield* pending(one.services, count)
+    const request = asked[0]
     yield* Permission.Service.use((permission) => permission.reply({ requestID: request!.id, reply: "reject" })).pipe(
       Effect.provide(one.services),
     )
     yield* one.sessions.wait(session.id)
-    return { replies: one.replies, parts: yield* toolParts(one.sessions, session.id), llm }
+    return { asked, replies: one.replies, parts: yield* toolParts(one.sessions, session.id), llm }
   })
+
+describe("a plain rejection of one of a message's parallel requests", () => {
+  it.live(
+    "tells clients that every other one is over, though the turn stops",
+    () =>
+      Effect.gen(function* () {
+        const ids = ["call-a", "call-b", "call-c", "call-d"]
+        const result = yield* decline(
+          () => TestLLM.toolCalls(...ids.map((id) => StreamEvent.toolCall({ id, name: "probe", input: {} }))),
+          ids.length,
+        )
+        expect(result.replies).toMatchObject([
+          { cause: "user", reply: "reject" },
+          ...ids.slice(1).map(() => ({ cause: "batch", reply: "reject" })),
+        ])
+        expect(result.replies.map((reply) => reply.requestID).toSorted()).toEqual(
+          result.asked.map((request) => request.id).toSorted(),
+        )
+      }),
+    30_000,
+  )
+})
 
 describe("a plain rejection of a request a Code Mode host function asked", () => {
   for (const [name, code, flags] of [
@@ -575,7 +599,7 @@ describe("a plain rejection of a request a Code Mode host function asked", () =>
       `stops the turn as the user's decline, which the program's ${name} cannot catch`,
       () =>
         Effect.gen(function* () {
-          const result = yield* decline(code, flags)
+          const result = yield* decline(() => TestLLM.toolCall("call-execute", "execute", { code }), 1, flags)
           expect(result.replies).toMatchObject([{ cause: "user", reply: "reject" }])
           expect(result.parts).toMatchObject([
             { id: "call-execute", state: { status: "error", error: { message: "The user declined this tool call" } } },

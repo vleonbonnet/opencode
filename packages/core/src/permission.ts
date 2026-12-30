@@ -309,18 +309,29 @@ const layer = Layer.effect(
           Effect.ensuring(Effect.sync(() => settling.delete(item.request.id))),
         )
 
-    const close = Effect.gen(function* () {
-      closed = true
-      const exits = yield* Effect.forEach(Array.from(pending.values()), (item) => {
-        if (!claim(item)) return Effect.succeed(Exit.void)
-        return announce(item, "reject", "closed").pipe(
+    /**
+     * Rejects ITEMS, claimed by the caller together and before it settles any request: settling one ends its step, which
+     * withdraws the others still pending before anyone hears that they are over.
+     */
+    const rejectClaimed = Effect.fnUntraced(function* (
+      items: ReadonlyArray<Pending>,
+      cause: PermissionReply.Cause,
+      error: () => DeclinedError | CancelledError | CorrectedError,
+    ) {
+      const exits = yield* Effect.forEach(items, (item) =>
+        announce(item, "reject", cause).pipe(
           Effect.asVoid,
-          Effect.ensuring(Deferred.fail(item.deferred, new CancelledError())),
+          Effect.ensuring(Deferred.fail(item.deferred, error())),
           Effect.exit,
-        )
-      })
+        ),
+      )
       const failed = exits.find(Exit.isFailure)
       if (failed) return yield* Effect.failCause(failed.cause)
+    })
+
+    const close = Effect.gen(function* () {
+      closed = true
+      yield* rejectClaimed(Array.from(pending.values()).filter(claim), "closed", () => new CancelledError())
     }).pipe(Effect.uninterruptible)
     yield* Effect.addFinalizer(() => close)
 
@@ -447,7 +458,14 @@ const layer = Layer.effect(
       const unattended = yield* Unattended
       if (event.effect !== "deny" && policy?.effect === "ask") {
         if (unattended === undefined)
-          return { effect: "ask" as const, message: event.message, reasons, policy: effective[0], required: true, aliases }
+          return {
+            effect: "ask" as const,
+            message: event.message,
+            reasons,
+            policy: effective[0],
+            required: true,
+            aliases,
+          }
         return {
           effect: "deny" as const,
           message: `Permission ${input.action} needs approval, and nobody is present to give it`,
@@ -590,22 +608,22 @@ const layer = Layer.effect(
             // Feedback applies to the whole batch, so parallel asks don't end the step.
             const declined = () =>
               input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError()
-            yield* Deferred.fail(existing.deferred, declined())
             // Only requests from the same message form a batch; sourceless requests are unrelated.
             const messageID = existing.request.source?.messageID
-            if (messageID === undefined) return
-            for (const item of pending.values()) {
-              if (item.request.sessionID !== existing.request.sessionID) continue
-              if (item.request.source?.messageID !== messageID) continue
-              if (!claim(item)) continue
-              // A request nobody could answer takes its siblings with it for the same reason.
-              yield* announce(
-                item,
-                "reject",
-                input.cause === "deleted" || input.cause === "moved" ? input.cause : "batch",
-              )
-              yield* Deferred.fail(item.deferred, declined())
-            }
+            const batch = Array.from(pending.values()).filter(
+              (item) =>
+                messageID !== undefined &&
+                item.request.sessionID === existing.request.sessionID &&
+                item.request.source?.messageID === messageID &&
+                claim(item),
+            )
+            yield* Deferred.fail(existing.deferred, declined())
+            // A request nobody could answer takes its siblings with it for the same reason.
+            yield* rejectClaimed(
+              batch,
+              input.cause === "deleted" || input.cause === "moved" ? input.cause : "batch",
+              declined,
+            )
             return
           }
 
