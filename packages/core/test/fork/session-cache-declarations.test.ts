@@ -11,15 +11,16 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessageTable } from "@opencode/core/session/sql"
 import { Tool } from "@opencode/core/tool"
 import { and, asc, eq } from "drizzle-orm"
-import { Effect, Exit, Layer, Schema, type Scope, Stream } from "effect"
+import { Effect, Exit, Schema, Stream } from "effect"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { it } from "../lib/effect"
-import { confirmed, createSession, eventually, makeProvider, stack, turn, type Sent } from "./lib/session-cache"
+import { confirmed, createSession, eventually, makeProvider, serviceOver, turn, type Sent } from "./lib/session-cache"
 
 // A Session on a route that takes tool changes in place, behind the scripted Anthropic provider: turns, a changed tool
 // definition, a restart, a fork and a compaction, as the ledger, the preflight and the wire see them.
 
 const provider = makeProvider()
+const service = serviceOver(provider)
 
 const ask = { thinkingLoss: "ask" } as const
 
@@ -114,17 +115,12 @@ const collectDropped = Effect.gen(function* () {
   return seen
 })
 
-/** Run BODY on a service started over DATABASE, and stop the service after it, as a restart does. */
-const service = <A, E>(
-  database: string,
-  body: Effect.Effect<A, E, Layer.Success<ReturnType<typeof stack>> | Scope.Scope>,
-) =>
-  Effect.scoped(
-    Layer.build(stack(provider, { database })).pipe(Effect.flatMap((context) => body.pipe(Effect.provide(context)))),
-  )
-
 const reply = (signature: string, usage: { input: number; read?: number; write?: number }) =>
-  turn({ thinking: { text: `reasoning ${signature}`, signature }, text: `answer ${signature}`, usage: { output: 5, ...usage } })
+  turn({
+    thinking: { text: `reasoning ${signature}`, signature },
+    text: `answer ${signature}`,
+    usage: { output: 5, ...usage },
+  })
 
 describe("tool declarations", () => {
   it.effect("a changed direct tool keeps the cache and the thinking, across restarts", () =>
