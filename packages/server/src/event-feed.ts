@@ -4,6 +4,7 @@ import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
 import { isOpenCodeEvent, type OpenCodeEvent } from "@opencode/protocol/groups/event"
 import { Cause, Context, Effect, Exit, Layer, Queue, Schema, Scope, Stream } from "effect"
+import { ToolProgress } from "./tool-progress"
 
 export const SubscriberCapacity = 4_096
 
@@ -20,10 +21,22 @@ export class EncodingError extends Schema.TaggedError<EncodingError>()("EventFee
 
 export type Error = SubscriberOverflowError | EncodingError
 
+export interface Options {
+  /** Send a running tool's metadata whole once, then only what changed in it. */
+  readonly progress?: "changes" | undefined
+}
+
+interface Subscriber {
+  readonly types?: ReadonlySet<string>
+  /** What the stream last got of each running call, when it asked for changes. */
+  readonly calls?: ToolProgress.Calls
+}
+
 export interface Interface {
   /** Opens a stream of encoded events, with the random ID that addresses it, e.g. to subscribe it to more events. */
   readonly subscribe: (
     types?: ReadonlyArray<string>,
+    options?: Options,
   ) => Effect.Effect<{ readonly id: string; readonly events: Stream.Stream<string, Error> }, never, Scope.Scope>
 }
 
@@ -54,7 +67,7 @@ export const make = Effect.fn("EventFeed.make")(function* (
 ) {
   const capacity = options?.capacity ?? SubscriberCapacity
   const render = options?.encode ?? frame
-  const subscribers = new Map<Queue.Queue<string, Error>, ReadonlySet<string> | undefined>()
+  const subscribers = new Map<Queue.Queue<string, Error>, Subscriber>()
 
   const fail = (error: Error) =>
     Effect.sync(() => {
@@ -69,13 +82,24 @@ export const make = Effect.fn("EventFeed.make")(function* (
     Queue.failCauseUnsafe(subscriber, Cause.fail(new SubscriberOverflowError({ capacity })))
   }
 
-  const publish = Effect.fnUntraced(function* (event: Event.Payload) {
-    if (!isOpenCodeEvent(event)) return
-    let encoded: string | undefined
-    for (const [subscriber, types] of subscribers) {
+  const publish = Effect.fnUntraced(function* (event: OpenCodeEvent) {
+    const progress = event.type === "session.tool.progress" ? ToolProgress.diff(event) : undefined
+    const frames = new Map<OpenCodeEvent, string>()
+    for (const [subscriber, { types, calls }] of subscribers) {
+      if (calls && (event.type === "session.tool.success" || event.type === "session.tool.failed"))
+        ToolProgress.end(calls, event)
       if (types && !types.has(event.type)) continue
-      encoded ??= yield* Effect.try({
-        try: () => render(event),
+      const encoded = yield* Effect.try({
+        try: () => {
+          const sent = calls && progress ? progress(calls) : event
+          // Nothing changed for this stream.
+          if (!sent) return null
+          const known = frames.get(sent)
+          if (known !== undefined) return known
+          const encoded = render(sent)
+          frames.set(sent, encoded)
+          return encoded
+        },
         catch: (cause) => new EncodingError({ eventID: event.id, eventType: event.type, cause }),
       }).pipe(
         Effect.catch((error) =>
@@ -87,20 +111,25 @@ export const make = Effect.fn("EventFeed.make")(function* (
         ),
       )
       if (encoded === undefined) return
-      offer(subscriber, encoded)
+      if (encoded !== null) offer(subscriber, encoded)
     }
   })
 
-  const unsubscribe = yield* observe(publish)
+  const unsubscribe = yield* observe((event) => (isOpenCodeEvent(event) ? publish(event) : Effect.void))
   yield* Effect.addFinalizer(() => unsubscribe)
 
   return Service.of({
-    subscribe: (types) =>
+    subscribe: (types, streamOptions) =>
       Effect.gen(function* () {
         const queue = yield* Effect.acquireRelease(
           Queue.dropping<string, Error>(capacity).pipe(
             Effect.tap((queue) =>
-              Effect.sync(() => subscribers.set(queue, types?.length ? new Set(types) : undefined)),
+              Effect.sync(() =>
+                subscribers.set(queue, {
+                  types: types?.length ? new Set(types) : undefined,
+                  calls: streamOptions?.progress === "changes" ? new Map() : undefined,
+                }),
+              ),
             ),
           ),
           (queue) =>

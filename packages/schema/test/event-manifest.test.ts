@@ -182,6 +182,8 @@ describe("public event manifest", () => {
     expect(SessionEvent.Compaction.Delta.durability).toBe("ephemeral")
     expect(SessionEvent.Tool.Progress.durability).toBe("ephemeral")
     expect(EventManifest.Server.get("session.tool.progress")).toBe(SessionEvent.Tool.Progress)
+    // The event feed's own form of progress, which plugins must not see on the bus.
+    expect(EventManifest.Server.has(SessionEvent.Tool.ProgressChanged.type)).toBe(false)
     expect(EventManifest.Durable.has("session.compaction.delta.1")).toBe(false)
     expect(EventManifest.ServerDefinitions).toContain(SessionEvent.UsageUpdated)
     expect(EventManifest.Definitions.every((definition) => definition.durability !== undefined)).toBe(true)

@@ -724,7 +724,8 @@ export const create = (options: {
         yield* Ref.set(publishedAt, yield* Clock.currentTimeMillis)
         const changed = diffs.files()
         yield* context.progress({
-          toolCalls: calls.slice(),
+          // A row is replaced, never changed. Frozen, it says so to the event feed, which sends only new ones.
+          toolCalls: calls.map((row) => Object.freeze(row)),
           ...(changed.length > 0 ? { files: changed } : {}),
         })
       })
