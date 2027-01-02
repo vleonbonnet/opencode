@@ -9152,6 +9152,7 @@ pub type RpcCallOutput = RpcOutput;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EventSubscribeInput {
     pub types: Option<Vec<String>>,
+    pub experimental_progress: Option<String>,
 }
 
 /// Any value but `null`.
@@ -10768,6 +10769,42 @@ pub struct ExperimentalSpaceDeleted {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSessionToolProgressChangedDataListsValueItemsItem {
+    pub index: i64,
+    pub value: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSessionToolProgressChangedDataListsValue {
+    pub length: i64,
+    pub items: Vec<ExperimentalSessionToolProgressChangedDataListsValueItemsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSessionToolProgressChangedData {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    #[serde(rename = "assistantMessageID")]
+    pub assistant_message_id: SessionMessageID,
+    pub id: String,
+    pub metadata: IndexMap<String, serde_json::Value>,
+    pub lists: IndexMap<String, ExperimentalSessionToolProgressChangedDataListsValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSessionToolProgressChanged {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::ExperimentalSessionToolProgressChanged,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: ExperimentalSessionToolProgressChangedData,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct V2EventRpc {
     pub id: EventID,
     #[serde(serialize_with = "crate::ser::number")]
@@ -10910,6 +10947,7 @@ pub enum V2Event {
     ExperimentalSpaceResync(ExperimentalSpaceResync),
     ExperimentalSpaceUpdated(ExperimentalSpaceUpdated),
     ExperimentalSpaceDeleted(ExperimentalSpaceDeleted),
+    ExperimentalSessionToolProgressChanged(ExperimentalSessionToolProgressChanged),
     Rpc(V2EventRpc),
     ServerConnected(V2EventServerConnected),
     /// A member this client does not know, kept as it arrived.
@@ -11035,6 +11073,9 @@ impl V2Event {
             Some("experimental.space.resync") => raw.variant().map(Self::ExperimentalSpaceResync),
             Some("experimental.space.updated") => raw.variant().map(Self::ExperimentalSpaceUpdated),
             Some("experimental.space.deleted") => raw.variant().map(Self::ExperimentalSpaceDeleted),
+            Some("experimental.session.tool.progress.changed") => {
+                raw.variant().map(Self::ExperimentalSessionToolProgressChanged)
+            }
             Some("server.connected") => raw.variant().map(Self::ServerConnected),
             Some(tag) if tag.starts_with("rpc.") => raw.variant().map(Self::Rpc),
             _ => raw.unknown().map(Self::Unknown),
@@ -11156,6 +11197,7 @@ impl V2Event {
             Self::ExperimentalSpaceResync(value) => value.r#type.as_str(),
             Self::ExperimentalSpaceUpdated(value) => value.r#type.as_str(),
             Self::ExperimentalSpaceDeleted(value) => value.r#type.as_str(),
+            Self::ExperimentalSessionToolProgressChanged(value) => value.r#type.as_str(),
             Self::Rpc(value) => value.r#type.as_str(),
             Self::ServerConnected(value) => value.r#type.as_str(),
             Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
@@ -11275,6 +11317,7 @@ impl V2Event {
             Self::ExperimentalSpaceResync(value) => value.id.as_str(),
             Self::ExperimentalSpaceUpdated(value) => value.id.as_str(),
             Self::ExperimentalSpaceDeleted(value) => value.id.as_str(),
+            Self::ExperimentalSessionToolProgressChanged(value) => value.id.as_str(),
             Self::Rpc(value) => value.id.as_str(),
             Self::ServerConnected(value) => value.id.as_str(),
             Self::Unknown(value) => value.get("id").and_then(serde_json::Value::as_str).unwrap_or_default(),
@@ -11394,6 +11437,7 @@ impl V2Event {
             Self::ExperimentalSpaceResync(value) => Some(value.created),
             Self::ExperimentalSpaceUpdated(value) => Some(value.created),
             Self::ExperimentalSpaceDeleted(value) => Some(value.created),
+            Self::ExperimentalSessionToolProgressChanged(value) => Some(value.created),
             Self::Rpc(value) => Some(value.created),
             Self::ServerConnected(_) | Self::Unknown(_) => None,
         }
@@ -11512,6 +11556,7 @@ impl V2Event {
             Self::ExperimentalSpaceResync(value) => value.metadata.as_ref(),
             Self::ExperimentalSpaceUpdated(value) => value.metadata.as_ref(),
             Self::ExperimentalSpaceDeleted(value) => value.metadata.as_ref(),
+            Self::ExperimentalSessionToolProgressChanged(value) => value.metadata.as_ref(),
             Self::Rpc(value) => value.metadata.as_ref(),
             Self::ServerConnected(value) => value.metadata.as_ref(),
             Self::Unknown(_) => None,
@@ -11631,6 +11676,7 @@ impl V2Event {
             | Self::ExperimentalSpaceResync(_)
             | Self::ExperimentalSpaceUpdated(_)
             | Self::ExperimentalSpaceDeleted(_)
+            | Self::ExperimentalSessionToolProgressChanged(_)
             | Self::Rpc(_)
             | Self::ServerConnected(_)
             | Self::Unknown(_) => None,
@@ -11750,6 +11796,7 @@ impl V2Event {
             | Self::ExperimentalSpaceResync(_)
             | Self::ExperimentalSpaceUpdated(_)
             | Self::ExperimentalSpaceDeleted(_)
+            | Self::ExperimentalSessionToolProgressChanged(_)
             | Self::Rpc(_)
             | Self::ServerConnected(_)
             | Self::Unknown(_) => None,
@@ -11869,6 +11916,7 @@ impl V2Event {
             | Self::ExperimentalSpaceResync(_)
             | Self::ExperimentalSpaceUpdated(_)
             | Self::ExperimentalSpaceDeleted(_)
+            | Self::ExperimentalSessionToolProgressChanged(_)
             | Self::Rpc(_)
             | Self::ServerConnected(_)
             | Self::Unknown(_) => None,
@@ -11990,6 +12038,7 @@ pub enum EventKind {
     ExperimentalSpaceResync,
     ExperimentalSpaceUpdated,
     ExperimentalSpaceDeleted,
+    ExperimentalSessionToolProgressChanged,
     Rpc,
     ServerConnected,
     Unknown,
@@ -11997,7 +12046,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// How many kinds there are, `Unknown` included.
-    pub const COUNT: usize = 113;
+    pub const COUNT: usize = 114;
 
     /// The kind an event whose `type` is `tag` decodes to.
     pub fn from_tag(tag: &str) -> Self {
@@ -12112,6 +12161,7 @@ impl EventKind {
             "experimental.space.resync" => Self::ExperimentalSpaceResync,
             "experimental.space.updated" => Self::ExperimentalSpaceUpdated,
             "experimental.space.deleted" => Self::ExperimentalSpaceDeleted,
+            "experimental.session.tool.progress.changed" => Self::ExperimentalSessionToolProgressChanged,
             "server.connected" => Self::ServerConnected,
             tag if tag.starts_with("rpc.") => Self::Rpc,
             _ => Self::Unknown,
@@ -12238,6 +12288,7 @@ impl V2Event {
             Self::ExperimentalSpaceResync(_) => EventKind::ExperimentalSpaceResync,
             Self::ExperimentalSpaceUpdated(_) => EventKind::ExperimentalSpaceUpdated,
             Self::ExperimentalSpaceDeleted(_) => EventKind::ExperimentalSpaceDeleted,
+            Self::ExperimentalSessionToolProgressChanged(_) => EventKind::ExperimentalSessionToolProgressChanged,
             Self::Rpc(_) => EventKind::Rpc,
             Self::ServerConnected(_) => EventKind::ServerConnected,
             Self::Unknown(_) => EventKind::Unknown,
@@ -16477,12 +16528,13 @@ pub mod tag {
         Delta = "delta", Detail = "detail", Directory = "directory", Disabled = "disabled", Document = "document",
         Env = "env", Error = "error", Event = "event", Every = "every",
         ExperimentalJobUpdated = "experimental.job.updated", ExperimentalMcpEvent = "experimental.mcp.event",
-        ExperimentalPushUpdated = "experimental.push.updated", ExperimentalSpaceDeleted = "experimental.space.deleted",
-        ExperimentalSpaceResync = "experimental.space.resync", ExperimentalSpaceUpdated = "experimental.space.updated",
-        Expired = "expired", External = "external", Failed = "failed", File = "file",
-        FilesystemChanged = "filesystem.changed", FormCancelled = "form.cancelled", FormCreated = "form.created",
-        FormReplied = "form.replied", Git = "git", Idle = "idle", Image = "image", Incompatible = "incompatible",
-        Inline = "inline", InstallationUpdateAvailable = "installation.update-available",
+        ExperimentalPushUpdated = "experimental.push.updated",
+        ExperimentalSessionToolProgressChanged = "experimental.session.tool.progress.changed",
+        ExperimentalSpaceDeleted = "experimental.space.deleted", ExperimentalSpaceResync = "experimental.space.resync",
+        ExperimentalSpaceUpdated = "experimental.space.updated", Expired = "expired", External = "external",
+        Failed = "failed", File = "file", FilesystemChanged = "filesystem.changed", FormCancelled = "form.cancelled",
+        FormCreated = "form.created", FormReplied = "form.replied", Git = "git", Idle = "idle", Image = "image",
+        Incompatible = "incompatible", Inline = "inline", InstallationUpdateAvailable = "installation.update-available",
         InstallationUpdated = "installation.updated", Integer = "integer", IntegrationUpdated = "integration.updated",
         Iroh = "iroh", Json = "json", Key = "key", Local = "local", LocationShutdown = "location.shutdown",
         LocationSwitched = "location-switched", LogSynced = "log.synced", McpResourcesChanged = "mcp.resources.changed",

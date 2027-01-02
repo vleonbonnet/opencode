@@ -607,6 +607,30 @@ export namespace Tool {
   })
   export type Progress = typeof Progress.Type
 
+  /**
+   * What changed in a running tool's metadata since the stream's last update of that call. Sent only by the event feed,
+   * in place of `Progress`, to streams that ask for changes; never on the bus, so plugins do not see it.
+   */
+  export const ProgressChanged = Event.ephemeral({
+    type: "experimental.session.tool.progress.changed",
+    schema: {
+      ...ToolBase,
+      metadata: Schema.Record(Schema.String, Schema.Json).annotate({
+        description: "Fields with a new value, which replaces the old one.",
+      }),
+      lists: Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          length: NonNegativeInt.annotate({ description: "How many items the list has now." }),
+          items: Schema.Array(Schema.Struct({ index: NonNegativeInt, value: Schema.Json })).annotate({
+            description: "The items that are new or have a new value, in index order.",
+          }),
+        }),
+      ).annotate({ description: "Fields that were lists and still are, with only what changed in them." }),
+    },
+  })
+  export type ProgressChanged = typeof ProgressChanged.Type
+
   /** Canonical terminal success: one non-empty model representation plus optional UI metadata. */
   export const Success = Event.durable({
     type: "session.tool.success",

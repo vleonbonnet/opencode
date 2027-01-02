@@ -12877,6 +12877,20 @@
             },
             "required": false,
             "description": "Only send events of these types, plus the initial server.connected event. When omitted, all events are sent."
+          },
+          {
+            "name": "experimental.progress",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["changes"]
+                }
+              ]
+            },
+            "required": false,
+            "description": "Send a running tool's metadata whole once, as session.tool.progress, then only what changed in it, as experimental.session.tool.progress.changed. Experimental: may change without compatibility guarantees."
           }
         ],
         "security": [],
@@ -34235,6 +34249,9 @@
             "$ref": "#/components/schemas/experimental.space.deleted"
           },
           {
+            "$ref": "#/components/schemas/experimental.session.tool.progress.changed"
+          },
+          {
             "$ref": "#/components/schemas/V2Event.rpc"
           },
           {
@@ -35096,6 +35113,83 @@
             "not": {
               "type": "null"
             }
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
+      "experimental.session.tool.progress.changed": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["experimental.session.tool.progress.changed"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "assistantMessageID": {
+                "$ref": "#/components/schemas/Session.Message.ID"
+              },
+              "id": {
+                "type": "string"
+              },
+              "metadata": {
+                "type": "object",
+                "description": "Fields with a new value, which replaces the old one."
+              },
+              "lists": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "length": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991,
+                      "description": "How many items the list has now."
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "index": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "value": {}
+                        },
+                        "required": ["index", "value"],
+                        "additionalProperties": false
+                      },
+                      "description": "The items that are new or have a new value, in index order."
+                    }
+                  },
+                  "required": ["length", "items"],
+                  "additionalProperties": false
+                },
+                "description": "Fields that were lists and still are, with only what changed in them."
+              }
+            },
+            "required": ["sessionID", "assistantMessageID", "id", "metadata", "lists"],
+            "additionalProperties": false
           }
         },
         "required": ["id", "created", "type", "data"],

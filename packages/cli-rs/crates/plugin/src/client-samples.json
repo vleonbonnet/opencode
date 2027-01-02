@@ -129,7 +129,7 @@
 "skill.list":{"location":{"directory":"s3"}},
 "experimental.skill.file":{"skillID":"s0","location":{"directory":"s3"},"path":"a/b c"},
 "rpc.call":{"rpcID":"s0","method":"s0","location":{"directory":"s3"},"input":"any"},
-"event.subscribe":{"types":["location.shutdown"]},
+"event.subscribe":{"types":["location.shutdown"],"experimental.progress":"changes"},
 "pty.list":{"location":{"directory":"s3"}},
 "pty.create":{"location":{"directory":"s3"},"command":"s0","args":["s1"],"cwd":"s0","title":"s0","env":{"key":"s1"}},
 "pty.get":{"ptyID":"s0","location":{"directory":"s3"}},

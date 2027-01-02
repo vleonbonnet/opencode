@@ -1412,12 +1412,18 @@ it.effect("execute sends at most one progress update per 100 ms with the latest 
     yield* TestClock.adjust("100 millis")
     const steps = [row("step", "completed"), row("step", "completed"), row("step", "completed")]
     expect(progress.slice(1)).toEqual([{ toolCalls: [...steps, row("wait", "running")] }])
+    const sent = progress[1]?.toolCalls
 
     // The wait ends 150 ms after the trailing update, so its row goes out at once; the last step's never does.
     yield* TestClock.adjust("150 millis")
     const result = yield* Fiber.join(fiber)
     yield* TestClock.adjust("1 second")
     expect(progress.slice(2)).toEqual([{ toolCalls: [...steps, row("wait", "completed")] }])
+    // The event feed tells the rows that changed by their object: one that did not stays the same, and frozen.
+    const last = progress[2]?.toolCalls
+    if (!Array.isArray(sent) || !Array.isArray(last)) throw new Error("progress without rows")
+    expect(last.map((item, index) => item === sent[index])).toEqual([...steps.map(() => true), false])
+    expect(last.every((item) => Object.isFrozen(item))).toBe(true)
     expect(result.metadata).toEqual({ toolCalls: [...steps, row("wait", "completed"), row("step", "completed")] })
   }),
 )

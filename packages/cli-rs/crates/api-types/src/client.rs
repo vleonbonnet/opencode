@@ -1685,6 +1685,9 @@ pub fn event_subscribe(input: &EventSubscribeInput) -> Call<Sse<EventSubscribeOu
     if let Some(value) = &input.types {
         call.query("types", value);
     }
+    if let Some(value) = &input.experimental_progress {
+        call.query("experimental.progress", value);
+    }
     call
 }
 
@@ -3596,9 +3599,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
-        "event.subscribe" => {
-            Some((|| Ok(event_subscribe(&EventSubscribeInput { types: field(input, "types")? }).cast()))())
-        }
+        "event.subscribe" => Some((|| {
+            Ok(event_subscribe(&EventSubscribeInput {
+                types: field(input, "types")?,
+                experimental_progress: field(input, "experimental.progress")?,
+            })
+            .cast())
+        })()),
         "pty.list" => Some((|| Ok(pty_list(&PtyListInput { location: field(input, "location")? }).cast()))()),
         "pty.create" => Some((|| {
             Ok(pty_create(&PtyCreateInput {

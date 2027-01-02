@@ -2736,6 +2736,21 @@ export type ExperimentalSpaceDeleted = {
   data: { space: SpaceName; key: SpaceKey; revision: SpaceRevision }
 }
 
+export type ExperimentalSessionToolProgressChanged = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "experimental.session.tool.progress.changed"
+  location?: LocationRef
+  data: {
+    sessionID: SessionID
+    assistantMessageID: SessionMessageID
+    id: string
+    metadata: { [x: string]: JsonValue }
+    lists: { [x: string]: { length: number; items: Array<{ index: number; value: JsonValue }> } }
+  }
+}
+
 export type SessionToolSuccess = {
   id: EventID
   created: number
@@ -3819,6 +3834,7 @@ export type V2Event =
   | ExperimentalSpaceResync
   | ExperimentalSpaceUpdated
   | ExperimentalSpaceDeleted
+  | ExperimentalSessionToolProgressChanged
   | V2EventRpc
   | V2EventServerConnected
 
@@ -5608,6 +5624,7 @@ export type EventSubscribeInput = {
         | `${"rpc."}${string}`
       >
     | undefined
+  readonly "experimental.progress"?: "changes" | undefined
 }
 
 export type EventSubscribeOutput = V2Event

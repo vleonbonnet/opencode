@@ -2,6 +2,7 @@ import { Space } from "@opencode/schema/space"
 import { Event } from "@opencode/schema/event"
 import { EventManifest } from "@opencode/schema/event-manifest"
 import { Location } from "@opencode/schema/location"
+import { SessionEvent } from "@opencode/schema/session-event"
 import type { Definition } from "@opencode/schema/event"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
@@ -26,6 +27,8 @@ const schema = <const Definitions extends ReadonlyArray<Definition>>(definitions
     ...definitions,
     // Sent only by the event feed to streams subscribed to their space, never on the bus, so plugins do not see them.
     ...Space.Event.Definitions,
+    // Sent only by the event feed, in place of session.tool.progress, to streams that ask for changes.
+    SessionEvent.Tool.ProgressChanged,
     rpcEvent,
     ...(definitions.some((definition) => definition.type === "server.connected")
       ? []
@@ -57,6 +60,10 @@ const query = <const Definitions extends ReadonlyArray<Definition>>(definitions:
     ).annotate({
       description:
         "Only send events of these types, plus the initial server.connected event. When omitted, all events are sent.",
+    }),
+    "experimental.progress": Schema.optional(Schema.Literal("changes")).annotate({
+      description:
+        "Send a running tool's metadata whole once, as session.tool.progress, then only what changed in it, as experimental.session.tool.progress.changed. Experimental: may change without compatibility guarantees.",
     }),
   }).annotate({ identifier: "EventSubscribeQuery" })
 
